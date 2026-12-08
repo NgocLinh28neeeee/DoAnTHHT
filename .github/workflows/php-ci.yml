@@ -1,0 +1,45 @@
+
+name: PHP CI
+
+on:
+  push:
+    branches: [ "main", "master" ]
+
+  pull_request:
+    branches: [ "main", "master" ]
+
+  workflow_dispatch:
+
+jobs:
+  php-syntax-check:
+    name: Check PHP Syntax
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.0"
+          coverage: none
+
+      - name: Check PHP files
+        shell: bash
+        run: |
+          set -e
+          mapfile -d '' php_files < <(
+            find . -type f -name '*.php' \
+              -not -path './.git/*' \
+              -not -path './vendor/*' \
+              -print0
+          )
+          if [ "${#php_files[@]}" -eq 0 ]; then
+            echo "No PHP files found."
+            exit 1
+          fi
+          for file in "${php_files[@]}"; do
+            echo "Checking: $file"
+            php -l "$file"
+          done
