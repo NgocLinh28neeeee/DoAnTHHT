@@ -1,664 +1,330 @@
-
 <?php
 
-require_once __DIR__ . '/functions.php';
+require_once __DIR__ . '/../functions.php';
 
-$pageTitle = 'Mua sắm trực tuyến';
+// ========================================
+// 1. KIEM TRA QUYEN TRUY CAP
+// ========================================
 
-// Nhận từ khóa tìm kiếm
-$q = isset($_GET['q']) && is_string($_GET['q'])
-    ? trim($_GET['q']) : '';
+$seller = requireRole('seller');
 
-// Nhận danh mục được chọn
-$category = max(0, (int) ($_GET['category'] ?? 0));
+$sellerId = (int) $seller['id'];
 
-// Lọc sản phẩm
-$sale = ($_GET['sale'] ?? '') === '1';
-$featured = ($_GET['featured'] ?? '') === '1';
+$pageTitle = 'Kênh người bán';
 
-// Loc san pham theo khoang gia
+// ========================================
+// 2. THONG KE SAN PHAM
+// ========================================
 
-$minPrice = filter_input(
-    INPUT_GET,
-    'min_price',
-    FILTER_VALIDATE_INT,
-    ['options' => ['min_range' => 0]]
-) ?: 0;
+$stmt = $conn->prepare(
+    "SELECT
 
-$maxPrice = filter_input(
-    INPUT_GET,
-    'max_price',
-    FILTER_VALIDATE_INT,
-    ['options' => ['min_range' => 0]]
-) ?: 0;
+        COUNT(*) AS total_products,
 
-// Sap xep san pham
+        COALESCE(SUM(
+            CASE WHEN status = 1
+                THEN 1 ELSE 0
+            END
+        ), 0) AS active_products,
 
-$sort = $_GET['sort'] ?? 'default';
+        COALESCE(SUM(
+            CASE WHEN stock = 0
+                THEN 1 ELSE 0
+            END
+        ), 0) AS out_of_stock
 
-$sortOptions = [
-    'default' => 'p.featured DESC, p.id ASC',
-    'price_asc' => 'p.price ASC, p.id ASC',
-    'price_desc' => 'p.price DESC, p.id ASC',
-    'newest' => 'p.id DESC',
-    'name_asc' => 'p.name ASC, p.id ASC'
-];
+     FROM products
 
-if (!is_string($sort) ||
-    !isset($sortOptions[$sort])) {
-
-    $sort = 'default';
-}
-
-// Lấy danh sách danh mục
-$categories = $conn->query(
-    "SELECT * FROM categories
-     WHERE status = 1
-     ORDER BY id"
-)->fetch_all(MYSQLI_ASSOC);
-
-// Lấy danh sách sản phẩm
-$sql = "SELECT p.*, c.name AS category_name
-        FROM products p
-        JOIN categories c ON c.id = p.category_id
-        WHERE p.status = 1
-        AND c.status = 1
-        AND (? = 0 OR p.category_id = ?)
-        AND p.name LIKE ?";
-
-if ($sale) {
-    $sql .= " AND p.old_price > p.price";
-}
-
-if ($featured) {
-    $sql .= " AND p.featured = 1";
-}
-
-// Dieu kien loc gia
-
-$sql .= " AND p.price >= ?";
-
-$sql .= " AND (? = 0 OR p.price <= ?)";
-
-// Sap xep theo lua chon
-
-$sql .= " ORDER BY " . $sortOptions[$sort];
-
-$keyword = '%' . $q . '%';
-
-$stmt = $conn->prepare($sql);
-
-$stmt->bind_param(
-    'iisiii',
-    $category,
-    $category,
-    $keyword,
-    $minPrice,
-    $maxPrice,
-    $maxPrice
+     WHERE seller_id = ?"
 );
+
+$stmt->bind_param('i', $sellerId);
 
 $stmt->execute();
 
-$products = $stmt->get_result()
-                 ->fetch_all(MYSQLI_ASSOC);
+$products = $stmt->get_result()->fetch_assoc();
 
 $stmt->close();
 
-// Biểu tượng danh mục
-$icons = [
-    'cong-nghe' => 'fa-headphones',
-    'thoi-trang' => 'fa-shirt',
-    'my-pham' => 'fa-spa',
-    'phu-kien' => 'fa-bag-shopping',
-    'gia-dung' => 'fa-mug-hot',
-    'van-phong-pham' => 'fa-book',
-    'sach' => 'fa-book',
-    'the-thao' => 'fa-basketball',
-    'doi-song' => 'fa-leaf'
-];
+// ========================================
+// 3. THONG KE DON HANG
+// ========================================
 
-require 'header.php';
+$stmt = $conn->prepare(
+    "SELECT
+
+        COUNT(DISTINCT o.id)
+            AS total_orders,
+
+        COUNT(DISTINCT CASE
+
+            WHEN o.status = 'completed'
+
+            AND o.payment_status = 'paid'
+
+            THEN o.id
+
+        END) AS completed_orders,
+
+        COALESCE(SUM(
+
+            CASE
+
+                WHEN o.status = 'completed'
+
+                AND o.payment_status = 'paid'
+
+                THEN oi.quantity
+
+                ELSE 0
+
+            END
+
+        ), 0) AS sold_quantity,
+
+        COALESCE(SUM(
+
+            CASE
+
+                WHEN o.status = 'completed'
+
+                AND o.payment_status = 'paid'
+
+                THEN oi.line_total
+
+                ELSE 0
+
+            END
+
+        ), 0) AS gross_value
+
+     FROM order_items oi
+
+     JOIN orders o
+
+        ON o.id = oi.order_id
+
+     WHERE oi.seller_id = ?"
+);
+
+$stmt->bind_param('i', $sellerId);
+
+$stmt->execute();
+
+$orders = $stmt->get_result()->fetch_assoc();
+
+$stmt->close();
+
+// ========================================
+// 4. HIEN THI GIAO DIEN
+// ========================================
+
+require __DIR__ . '/../header.php';
 
 ?>
 
 <main class="container">
 
-    <!-- ======================
-         BANNER QUANG CAO
-    ======================= -->
+    <section class="section">
 
-    <section class="hero-grid">
+        <span class="eyebrow">
 
-        <div class="hero-main">
+            SELLER CENTER
 
-            <div class="hero-content">
+        </span>
 
-                <span class="eyebrow">
-                    THE LIFESTYLE COLLECTION
-                </span>
+        <h1>
 
-                <h1>
-                    Mua sắm thông minh.
-                    <span>Sống theo cách bạn.</span>
-                </h1>
+            Xin chào, <?= e($seller['fullname']) ?>
 
-                <p>
-                    Khám phá những sản phẩm được lựa chọn
-                    dành cho cuộc sống hiện đại.
-                </p>
+        </h1>
 
-                <a href="#products"
-                   class="btn btn-primary">
+        <p>
 
-                    Khám phá ngay
+            Chào mừng bạn đến với kênh người bán.
 
-                    <i class="fa-solid fa-arrow-right"></i>
+        </p>
 
-                </a>
+        <!-- MENU QUAN LY -->
 
-            </div>
+        <div class="dashboard-links">
 
-            <div class="hero-art">
+            <a class="btn btn-primary"
+               href="<?= e(url('quanlysanpham.php')) ?>">
 
-                <span class="hero-circle"></span>
+                <i class="fa-solid fa-box"></i>
 
-                <img src="<?= url('images/bag.jpg') ?>"
-                     alt="Túi xách Mint Classic">
+                Quản lý sản phẩm
 
-                <div class="hero-label">
-                    THE MINT EDIT
-                </div>
+            </a>
 
-            </div>
+            <a class="btn btn-outline"
+               href="<?= e(url('seller/donhang.php')) ?>">
 
-        </div>
+                <i class="fa-solid fa-cart-shopping"></i>
 
-        <div class="hero-side">
+                Quản lý đơn hàng
 
-            <div class="small-banner banner-dark">
-
-                <div>
-                    <span>DAILY DEALS</span>
-                    <h2>Ưu đãi<br>mỗi ngày.</h2>
-
-                    <a href="<?= url('index.php?sale=1#products') ?>">
-                        Mua ngay →
-                    </a>
-                </div>
-
-                <img src="<?= url('images/headphone.jpg') ?>"
-                     alt="Tai nghe">
-
-            </div>
-
-            <div class="small-banner banner-cream">
-
-                <div>
-                    <span>STYLE EDIT</span>
-                    <h2>Phong cách<br>của riêng bạn.</h2>
-
-                    <a href="<?= url('index.php?featured=1#products') ?>">
-                        Khám phá →
-                    </a>
-                </div>
-
-                <img src="<?= url('images/shoulder-bag.jpg') ?>"
-                     alt="Túi đeo vai">
-
-            </div>
-
-        </div>
-
-    </section>
-
-    <!-- ======================
-         THANH TIEN ICH
-    ======================= -->
-
-    <section class="benefits">
-
-        <div class="benefit">
-
-            <i class="fa-solid fa-box-open"></i>
-
-            <div>
-                <strong>Đa dạng sản phẩm</strong>
-                <small>Nhiều lựa chọn mua sắm</small>
-            </div>
-
-        </div>
-
-        <div class="benefit">
-
-            <i class="fa-solid fa-tags"></i>
-
-            <div>
-                <strong>Giá cả minh bạch</strong>
-                <small>Thông tin rõ ràng</small>
-            </div>
-
-        </div>
-
-        <div class="benefit">
-
-            <i class="fa-solid fa-store"></i>
-
-            <div>
-                <strong>Mua sắm tiện lợi</strong>
-                <small>Khám phá mọi lúc</small>
-            </div>
-
-        </div>
-
-        <div class="benefit">
-
-            <i class="fa-solid fa-gift"></i>
-
-            <div>
-                <strong>Ưu đãi hấp dẫn</strong>
-                <small>Nhiều sản phẩm giảm giá</small>
-            </div>
-
-        </div>
-
-    </section>
-
-    <!-- ======================
-         DANH MUC SAN PHAM
-    ======================= -->
-
-    <section class="section" id="categories">
-
-        <div class="section-heading">
-
-            <div>
-
-                <span class="eyebrow">
-                    EXPLORE OUR COLLECTION
-                </span>
-
-                <h2>Danh mục mua sắm</h2>
-
-            </div>
-
-            <a href="<?= url('index.php#products') ?>">
-                Xem tất cả →
             </a>
 
         </div>
 
-        <div class="category-grid">
+        <!-- THONG KE -->
 
-            <?php foreach ($categories as $c): ?>
+        <div class="dashboard-grid">
 
-                <a class="category-card
-                    <?= $category === (int)$c['id']
-                        ? 'selected' : '' ?>"
+            <!-- TONG SAN PHAM -->
 
-                   href="<?= url(
-                       'index.php?category='
-                       . $c['id'] . '#products'
-                   ) ?>">
+            <div class="dashboard-card">
 
-                    <div class="category-icon">
+                <i class="fa-solid fa-box"></i>
 
-                        <i class="fa-solid
-                            <?= e(
-                                $icons[$c['slug']]
-                                ?? 'fa-box'
-                            ) ?>">
-                        </i>
+                <span>
 
-                    </div>
+                    Sản phẩm của tôi
 
-                    <strong><?= e($c['name']) ?></strong>
-
-                </a>
-
-            <?php endforeach; ?>
-
-        </div>
-
-    </section>
-
-    <!-- ======================
-         KHU VUC KHUYEN MAI
-    ======================= -->
-
-    <section class="deal-strip">
-
-        <div class="deal-title">
-
-            <div class="deal-icon">
-                <i class="fa-solid fa-bolt"></i>
-            </div>
-
-            <div>
-                <span>SHOPPING FESTIVAL</span>
-
-                <h2>Ưu đãi dành riêng cho bạn</h2>
-
-                <p>Khám phá những sản phẩm đang giảm giá.</p>
-            </div>
-
-        </div>
-
-        <a class="btn btn-white"
-           href="<?= url('index.php?sale=1#products') ?>">
-
-            Xem ưu đãi
-
-            <i class="fa-solid fa-arrow-right"></i>
-
-        </a>
-
-    </section>
-
-    <!-- ======================
-         DANH SACH SAN PHAM
-    ======================= -->
-
-    <section class="section" id="products">
-
-        <div class="section-heading">
-
-            <div>
-
-                <span class="eyebrow">
-                    SELECTED FOR YOU
                 </span>
 
                 <h2>
 
-                    <?php if ($q !== ''): ?>
-
-                        Kết quả tìm kiếm: <?= e($q) ?>
-
-                    <?php elseif ($sale): ?>
-
-                        Sản phẩm ưu đãi
-
-                    <?php elseif ($featured): ?>
-
-                        Sản phẩm nổi bật
-
-                    <?php else: ?>
-
-                        Gợi ý dành cho bạn
-
-                    <?php endif; ?>
+                    <?= (int) $products['total_products'] ?>
 
                 </h2>
 
-                <p>
-                    Hiển thị <?= count($products) ?> sản phẩm
-                </p>
+            </div>
+
+            <!-- SAN PHAM DANG BAN -->
+
+            <div class="dashboard-card">
+
+                <i class="fa-solid fa-circle-check"></i>
+
+                <span>
+
+                    Đang kinh doanh
+
+                </span>
+
+                <h2>
+
+                    <?= (int) $products['active_products'] ?>
+
+                </h2>
 
             </div>
 
-            <a href="<?= url('index.php#products') ?>">
-                Xem tất cả →
-            </a>
+            <!-- SAN PHAM HET HANG -->
 
-        </div>
+            <div class="dashboard-card">
 
-        <form method="GET"
-      action="<?= url('index.php#products') ?>"
-      class="advanced-filters">
+                <i class="fa-solid fa-box-open"></i>
 
-    <input type="hidden"
-           name="q"
-           value="<?= e($q) ?>">
+                <span>
 
-    <input type="hidden"
-           name="category"
-           value="<?= (int) $category ?>">
+                    Sản phẩm hết hàng
 
-    <?php if ($sale): ?>
+                </span>
 
-        <input type="hidden"
-               name="sale"
-               value="1">
+                <h2>
 
-    <?php endif; ?>
+                    <?= (int) $products['out_of_stock'] ?>
 
-    <?php if ($featured): ?>
-
-        <input type="hidden"
-               name="featured"
-               value="1">
-
-    <?php endif; ?>
-
-    <div class="filter-field">
-
-        <label>Giá từ</label>
-
-        <input type="number"
-               name="min_price"
-               min="0"
-               placeholder="0 đ"
-               value="<?= $minPrice ?: '' ?>">
-
-    </div>
-
-    <div class="filter-field">
-
-        <label>Giá đến</label>
-
-        <input type="number"
-               name="max_price"
-               min="0"
-               placeholder="Không giới hạn"
-               value="<?= $maxPrice ?: '' ?>">
-
-    </div>
-
-    <div class="filter-field">
-
-        <label>Sắp xếp</label>
-
-        <select name="sort">
-
-            <?php
-
-            $labels = [
-                'default' => 'Mặc định',
-                'price_asc' => 'Giá thấp đến cao',
-                'price_desc' => 'Giá cao đến thấp',
-                'newest' => 'Mới nhất',
-                'name_asc' => 'Tên A - Z'
-            ];
-
-            foreach ($labels as $value => $label):
-
-            ?>
-
-                <option value="<?= e($value) ?>"
-
-                    <?= $sort === $value
-                        ? 'selected' : '' ?>>
-
-                    <?= e($label) ?>
-
-                </option>
-
-            <?php endforeach; ?>
-
-        </select>
-
-    </div>
-
-    <button type="submit"
-            class="btn btn-primary">
-
-        <i class="fa-solid fa-filter"></i>
-
-        Áp dụng
-
-    </button>
-
-    <a class="btn btn-outline"
-       href="<?= url('index.php#products') ?>">
-
-        Đặt lại
-
-    </a>
-
-</form>
-        
-        <!-- Bộ lọc nhanh -->
-        <div class="product-filters">
-
-            <a href="<?= url('index.php#products') ?>"
-               class="<?= !$category && !$sale &&
-                   !$featured && $q === ''
-                   ? 'active' : '' ?>">
-
-                Tất cả
-
-            </a>
-
-            <a href="<?= url('index.php?featured=1#products') ?>"
-               class="<?= $featured ? 'active' : '' ?>">
-
-                Nổi bật
-
-            </a>
-
-            <a href="<?= url('index.php?sale=1#products') ?>"
-               class="<?= $sale ? 'active' : '' ?>">
-
-                Đang giảm giá
-
-            </a>
-
-        </div>
-
-        <?php if (!$products): ?>
-
-            <div class="empty-state">
-
-                <i class="fa-solid fa-magnifying-glass"></i>
-
-                <h3>Không tìm thấy sản phẩm</h3>
-
-                <p>Vui lòng thử từ khóa khác.</p>
+                </h2>
 
             </div>
 
-        <?php endif; ?>
+            <!-- TONG DON HANG -->
 
-        <div class="product-grid">
+            <div class="dashboard-card">
 
-            <?php foreach ($products as $p): ?>
+                <i class="fa-solid fa-receipt"></i>
 
-                <?php
+                <span>
 
-                $image = productImage($p['image']);
+                    Tổng đơn hàng (mọi trạng thái)
 
-                $percent = discount(
-                    $p['price'],
-                    $p['old_price']
-                );
+                </span>
 
-                $detailUrl = url(
-                    'chitiet.php?id=' . $p['id']
-                );
+                <h2>
 
-                ?>
+                    <?= (int) $orders['total_orders'] ?>
 
-                <article class="product-card">
+                </h2>
 
-                    <a class="product-image"
-                       href="<?= e($detailUrl) ?>">
+            </div>
 
-                        <?php if ($image): ?>
+            <!-- DON HANG HOAN THANH -->
 
-                            <img src="<?= e($image) ?>"
-                                 alt="<?= e($p['name']) ?>"
-                                 loading="lazy">
+            <div class="dashboard-card">
 
-                        <?php else: ?>
+                <i class="fa-solid fa-check-double"></i>
 
-                            <span class="placeholder">
-                                Đang cập nhật ảnh
-                            </span>
+                <span>
 
-                        <?php endif; ?>
+                    Đơn hoàn tất và đã thanh toán
 
-                        <?php if ($percent > 0): ?>
+                </span>
 
-                            <span class="discount">
-                                -<?= $percent ?>%
-                            </span>
+                <h2>
 
-                        <?php endif; ?>
+                    <?= (int) $orders['completed_orders'] ?>
 
-                    </a>
+                </h2>
 
-                    <div class="product-info">
+            </div>
 
-                        <span class="product-category">
-                            <?= e($p['category_name']) ?>
-                        </span>
+            <!-- SO LUONG SAN PHAM DA BAN -->
 
-                        <h3>
+            <div class="dashboard-card">
 
-                            <a href="<?= e($detailUrl) ?>">
-                                <?= e($p['name']) ?>
-                            </a>
+                <i class="fa-solid fa-bag-shopping"></i>
 
-                        </h3>
+                <span>
 
-                        <div class="price-row">
+                    Số lượng đã bán (đơn hoàn tất)
 
-                            <strong>
-                                <?= money($p['price']) ?>
-                            </strong>
+                </span>
 
-                            <?php if ($percent > 0): ?>
+                <h2>
 
-                                <del>
-                                    <?= money($p['old_price']) ?>
-                                </del>
+                    <?= (int) $orders['sold_quantity'] ?>
 
-                            <?php endif; ?>
+                </h2>
 
-                        </div>
+            </div>
 
-                        <div class="stock
-                            <?= $p['stock'] > 0
-                                ? '' : 'out-stock' ?>">
+            <!-- GIA TRI HANG DA BAN -->
 
-                            <i class="fa-solid fa-circle"></i>
+            <div class="dashboard-card">
 
-                            <?= $p['stock'] > 0
-                                ? 'Còn hàng'
-                                : 'Hết hàng' ?>
+                <i class="fa-solid fa-chart-line"></i>
 
-                        </div>
+                <span>
 
-                        <a href="<?= e($detailUrl) ?>"
-                           class="product-button">
+                    Giá trị hàng hoàn tất (gộp)
 
-                            Xem sản phẩm
+                </span>
 
-                            <i class="fa-solid fa-arrow-right"></i>
+                <h2>
 
-                        </a>
+                    <?= money($orders['gross_value']) ?>
 
-                    </div>
+                </h2>
 
-                </article>
-
-            <?php endforeach; ?>
+            </div>
 
         </div>
+
+        <p>
+
+            Giá trị hàng hoàn tất chưa phân bổ voucher,
+            phí vận chuyển hoặc phí sàn; bao gồm
+            giao dịch Demo, không phải tiền thực nhận.
+
+        </p>
 
     </section>
 
 </main>
 
-<?php require 'footer.php'; ?>
+<?php require __DIR__ . '/../footer.php'; ?>

@@ -1,0 +1,803 @@
+
+/* =================================
+   1. BO CUC QUAN TRI
+================================= */
+
+.manage-container {
+    padding-top: 30px;
+    padding-bottom: 35px;
+}
+
+.manage-layout {
+    display: grid;
+    grid-template-columns: 220px minmax(0, 1fr);
+    gap: 25px;
+    align-items: start;
+}
+
+.manage-content {
+    min-width: 0;
+}
+
+/* =================================
+   2. SIDEBAR
+================================= */
+
+.manage-sidebar {
+    background: #183C3A;
+    color: white;
+    border-radius: 18px;
+    padding: 22px 15px;
+    position: sticky;
+    top: 20px;
+    min-height: 460px;
+}
+
+.manage-brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 6px 25px;
+    margin-bottom: 15px;
+    border-bottom: 1px solid rgba(255,255,255,.15);
+}
+
+.manage-brand > i {
+    font-size: 28px;
+    color: #55CBB5;
+}
+
+.manage-brand strong {
+    display: block;
+    font-size: 15px;
+}
+
+.manage-brand small {
+    display: block;
+    color: #ACD3C9;
+    font-size: 10px;
+}
+
+.manage-sidebar > a {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 15px;
+    margin-bottom: 8px;
+    border-radius: 9px;
+    color: #D8F5EC;
+    font-size: 12px;
+    transition: .2s;
+}
+
+.manage-sidebar > a i {
+    width: 18px;
+    text-align: center;
+}
+
+.manage-sidebar > a:hover,
+.manage-sidebar > a.active {
+    background: #087F75;
+    color: white;
+}
+
+/* =================================
+   3. TIEU DE TRANG
+================================= */
+
+.manage-heading {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 20px;
+    margin-bottom: 25px;
+}
+
+.manage-heading h1 {
+    font-size: 29px;
+    letter-spacing: -1px;
+    margin: 5px 0;
+    color: #183C3A;
+}
+
+.manage-heading p {
+    font-size: 12px;
+    color: var(--muted);
+}
+
+/* =================================
+   4. THE THONG KE
+================================= */
+
+.manage-stats {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 18px;
+    margin-bottom: 25px;
+}
+
+.manage-stats > div {
+    background: white;
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 22px;
+}
+
+.manage-stats i {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    background: #D8F5EC;
+    color: #087F75;
+    border-radius: 12px;
+    font-size: 20px;
+    margin-bottom: 15px;
+}
+
+.manage-stats > div:nth-child(2) i {
+    background: #E5F3E3;
+    color: #4A9151;
+}
+
+.manage-stats > div:nth-child(3) i {
+    background: #FCEDD9;
+    color: #B77A29;
+}
+
+.manage-stats span {
+    display: block;
+    font-size: 12px;
+    color: var(--muted);
+}
+
+.manage-stats strong {
+    display: block;
+    font-size: 30px;
+    color: #183C3A;
+}
+
+/* =================================
+   5. KHUNG NOI DUNG
+================================= */
+
+.manage-panel {
+    background: white;
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 25px;
+    margin-bottom: 25px;
+    box-shadow: 0 5px 20px rgba(24,60,58,.035);
+}
+
+.manage-panel h2 {
+    font-size: 19px;
+    margin-bottom: 24px;
+    letter-spacing: -.4px;
+}
+
+.manage-form-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 20px;
+}
+
+.manage-form-grid .full-width {
+    grid-column: 1 / -1;
+}
+
+.manage-panel .form-group {
+    margin-bottom: 20px;
+}
+
+.manage-panel .form-group select {
+    width: 100%;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 13px;
+    background: #F8FBFA;
+    font: inherit;
+    color: #183C3A;
+    outline: none;
+}
+
+.manage-panel .form-group select:focus {
+    border-color: #087F75;
+}
+
+.manage-panel .form-group small {
+    font-size: 11px;
+    color: var(--muted);
+}
+
+.manage-panel textarea {
+    resize: vertical;
+}
+
+.btn-outline {
+    border: 1px solid var(--border);
+    background: white;
+    color: #183C3A;
+}
+
+.btn-outline:hover {
+    background: #D8F5EC;
+    color: #087F75;
+}
+
+/* =================================
+   6. XEM TRUOC ANH
+================================= */
+
+.upload-preview {
+    width: 120px;
+    height: 120px;
+    object-fit: contain;
+    background: #F5FAF9;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    margin-top: 15px;
+}
+
+/* =================================
+   7. THANH TIM KIEM
+================================= */
+
+.manage-search {
+    display: flex;
+    gap: 10px;
+    margin-bottom: 20px;
+}
+
+.manage-search input {
+    flex: 1;
+    min-width: 0;
+    background: #F5FAF9;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 12px 15px;
+    outline: none;
+}
+
+.manage-search input:focus {
+    border-color: #087F75;
+}
+
+/* =================================
+   8. BANG DU LIEU
+================================= */
+
+.table-wrap {
+    width: 100%;
+    overflow-x: auto;
+}
+
+.manage-table {
+    width: 100%;
+    border-collapse: collapse;
+    text-align: left;
+    font-size: 12px;
+    min-width: 680px;
+}
+
+.manage-table th {
+    background: #F1F7F5;
+    color: #687E79;
+    padding: 15px 12px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.manage-table th:first-child {
+    border-radius: 8px 0 0 8px;
+}
+
+.manage-table th:last-child {
+    border-radius: 0 8px 8px 0;
+}
+
+.manage-table td {
+    padding: 16px 12px;
+    border-bottom: 1px solid #EDF2F0;
+    vertical-align: middle;
+}
+
+.manage-table tbody tr:hover {
+    background: #F8FCFA;
+}
+
+.manage-table td strong {
+    font-weight: 600;
+}
+
+.table-product {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 180px;
+}
+
+.table-product img {
+    flex-shrink: 0;
+    width: 58px;
+    height: 58px;
+    object-fit: contain;
+    background: #F5FAF9;
+    border-radius: 9px;
+}
+
+.table-product strong {
+    display: block;
+}
+
+.table-product small {
+    display: block;
+    font-size: 10px;
+    color: var(--muted);
+}
+
+.table-price {
+    color: #087F75;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+/* =================================
+   9. TRANG THAI
+================================= */
+
+.status-tag {
+    display: inline-block;
+    border-radius: 6px;
+    font-size: 10px;
+    padding: 6px 10px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.status-active {
+    background: #D8F5EC;
+    color: #087F75;
+}
+
+.status-hidden {
+    background: #FCE8EB;
+    color: #B63748;
+}
+
+/* =================================
+   10. NUT THAO TAC
+================================= */
+
+.table-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.action-edit,
+.action-hide {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 7px 10px;
+    border: 0;
+    border-radius: 6px;
+    font: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.action-edit {
+    background: #E3F5EF;
+    color: #087F75;
+}
+
+.action-hide {
+    background: #FCE8EB;
+    color: #B63748;
+}
+
+.action-edit:hover {
+    background: #087F75;
+    color: white;
+}
+
+.action-hide:hover {
+    background: #B63748;
+    color: white;
+}
+
+/* =================================
+   11. PHAN TRANG
+================================= */
+
+.pagination {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 15px;
+    margin-top: 25px;
+    font-size: 12px;
+}
+
+/* =================================
+   12. RESPONSIVE
+================================= */
+
+@media (max-width: 1000px) {
+
+    .manage-layout {
+        grid-template-columns: 180px minmax(0, 1fr);
+        gap: 15px;
+    }
+
+    .manage-panel {
+        padding: 20px;
+    }
+
+    .manage-stats {
+        gap: 10px;
+    }
+
+}
+
+@media (max-width: 750px) {
+
+    .manage-layout {
+        grid-template-columns: 1fr;
+    }
+
+    .manage-sidebar {
+        position: static;
+        min-height: auto;
+    }
+
+    .manage-sidebar > a {
+        display: inline-flex;
+    }
+
+    .manage-form-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .manage-stats > div {
+        padding: 12px;
+    }
+
+    .manage-heading h1 {
+        font-size: 24px;
+    }
+
+    .manage-search {
+        flex-wrap: wrap;
+    }
+
+    .manage-search input {
+        flex-basis: 100%;
+    }
+
+}
+/* =================================
+   13. XET DUYET NGUOI BAN
+================================= */
+
+.seller-review-card {
+    background: #F5FAF9;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 22px;
+    margin-bottom: 18px;
+}
+
+.seller-review-card h3 {
+    font-size: 18px;
+    color: var(--primary);
+    margin-bottom: 10px;
+}
+
+.seller-review-card p {
+    font-size: 13px;
+    margin-bottom: 7px;
+    overflow-wrap: anywhere;
+}
+
+.seller-review-card > small {
+    display: block;
+    color: var(--muted);
+    margin: 10px 0 20px;
+}
+
+.seller-review-card .btn {
+    margin-right: 8px;
+    margin-bottom: 8px;
+}
+
+.seller-review-card .btn:disabled {
+    opacity: .5;
+    cursor: not-allowed;
+}
+
+.manage-table td {
+    overflow-wrap: anywhere;
+}
+/* =================================
+   14. QUAN LY THANH TOAN
+================================= */
+
+.payment-admin-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.payment-admin-stats .stat-money {
+    font-size: clamp(18px, 2.5vw, 28px);
+    overflow-wrap: anywhere;
+}
+
+.manage-table .payment-state {
+    margin: 0;
+    padding: 6px 10px;
+    font-size: 10px;
+    white-space: nowrap;
+}
+
+@media (max-width: 650px) {
+
+    .payment-admin-stats {
+        gap: 10px;
+    }
+
+    .payment-admin-stats > div {
+        padding: 15px;
+    }
+
+}
+/* =================================
+   15. THONG KE DASHBOARD ADMIN
+================================= */
+
+.dashboard-grid {
+    grid-template-columns:
+        repeat(auto-fit, minmax(210px, 1fr));
+    margin-top: 18px;
+    margin-bottom: 35px;
+}
+
+.dashboard-card {
+    transition: transform .2s, box-shadow .2s;
+}
+
+.dashboard-card:hover {
+    transform: translateY(-4px);
+    box-shadow: 0 12px 25px rgba(24,60,58,.10);
+}
+
+.dashboard-card h2 {
+    font-size: clamp(22px, 2.5vw, 30px);
+    overflow-wrap: anywhere;
+}
+
+.dashboard-card span {
+    min-height: 20px;
+}
+
+.dashboard-card:nth-child(4n + 1) i {
+    background: #D8F5EC;
+    color: #087F75;
+}
+
+.dashboard-card:nth-child(4n + 2) i {
+    background: #E4EDFF;
+    color: #355AA2;
+}
+
+.dashboard-card:nth-child(4n + 3) i {
+    background: #FFF2D9;
+    color: #97651A;
+}
+
+.dashboard-card:nth-child(4n + 4) i {
+    background: #EEE8FF;
+    color: #6A4CB4;
+}
+
+@media (max-width: 650px) {
+
+    .dashboard-grid {
+        grid-template-columns:
+            repeat(2, minmax(0, 1fr));
+        gap: 12px;
+    }
+
+    .dashboard-card {
+        padding: 15px;
+    }
+
+    .dashboard-card h2 {
+        font-size: 21px;
+    }
+
+    .dashboard-card span {
+        font-size: 11px;
+    }
+
+}
+
+/* ========================================
+   16. THONG KE VA BIEU DO BAN HANG
+======================================== */
+
+.analytics-filter {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.analytics-filter select {
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    background: white;
+    color: var(--dark);
+    font: inherit;
+}
+
+.analytics-stats {
+    grid-template-columns:
+        repeat(2, minmax(0, 1fr));
+}
+
+.analytics-stats strong {
+    font-size: clamp(20px, 2.8vw, 30px);
+    overflow-wrap: anywhere;
+}
+
+.analytics-note {
+    font-size: 12px;
+    color: var(--muted);
+    margin: -10px 0 20px;
+}
+
+.chart-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 20px;
+    margin: 20px 0;
+}
+
+.chart-legend span {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.chart-legend b {
+    display: block;
+    width: 12px;
+    height: 12px;
+    border-radius: 3px;
+}
+
+.legend-cod {
+    background: #087F75;
+}
+
+.legend-demo {
+    background: #55CBB5;
+}
+
+/* BIEU DO COT */
+
+.sales-chart-scroll {
+    overflow-x: auto;
+}
+
+.sales-chart {
+    display: flex;
+    justify-content: space-between;
+    min-width: 540px;
+    gap: 8px;
+}
+
+.chart-group {
+    flex: 1;
+    min-width: 35px;
+    text-align: center;
+}
+
+.chart-columns {
+    height: 240px;
+    display: flex;
+    justify-content: center;
+    align-items: flex-end;
+    gap: 5px;
+    border-bottom: 1px solid var(--border);
+
+    background: repeating-linear-gradient(
+        to top,
+        #E0EBE7 0,
+        #E0EBE7 1px,
+        transparent 1px,
+        transparent 25%
+    );
+}
+
+.chart-bar {
+    width: 30%;
+    max-width: 32px;
+    height: var(--bar-height);
+    border-radius: 6px 6px 0 0;
+    transition: height .3s, opacity .2s;
+}
+
+.bar-cod {
+    background: #087F75;
+}
+
+.bar-demo {
+    background: #55CBB5;
+}
+
+.chart-bar:hover {
+    opacity: .75;
+}
+
+.chart-group small {
+    display: block;
+    font-size: 10px;
+    color: var(--muted);
+    margin-top: 10px;
+    white-space: nowrap;
+}
+
+/* BANG SO LIEU */
+
+.chart-details {
+    margin-top: 25px;
+}
+
+.chart-details summary {
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--primary);
+    margin-bottom: 16px;
+}
+
+/* XEP HANG */
+
+.rank-number {
+    display: inline-grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    background: #D8F5EC;
+    color: #087F75;
+    font-weight: 700;
+}
+
+@media (max-width: 650px) {
+
+    .analytics-stats > div {
+        padding: 15px;
+    }
+
+    .chart-columns {
+        height: 190px;
+    }
+
+    .analytics-filter {
+        width: 100%;
+    }
+
+    .analytics-filter select {
+        flex: 1;
+    }
+
+}
