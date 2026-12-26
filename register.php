@@ -1,7 +1,6 @@
-
 <?php
 
-require_once __DIR__ . '/functions.php';
+require_once __DIR__ . '/../../backend/xu_ly_chung/functions.php';
 
 if ($user = currentUser()) {
     redirectByRole($user['role']);
@@ -94,7 +93,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $_SESSION['success_message'] =
                 'Đăng ký thành công! Vui lòng đăng nhập.';
 
-            redirect('login.php');
+            redirect('frontend/dang_nhap/login.php');
 
         } catch (mysqli_sql_exception $ex) {
 
@@ -109,7 +108,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-require 'header.php';
+require __DIR__ . '/../giao_dien_chung/header.php';
 
 ?>
 
@@ -134,7 +133,7 @@ require 'header.php';
                 cho phong cách sống của bạn.
             </p>
 
-            <img src="<?= url('images/bag.jpg') ?>"
+            <img src="<?= url('frontend/images/bag.jpg') ?>"
                  alt="Bộ sưu tập Mint">
 
             <span class="auth-caption">
@@ -169,7 +168,7 @@ require 'header.php';
             <?php endif; ?>
 
             <form method="POST"
-                  action="<?= url('register.php') ?>">
+                  action="<?= url('frontend/dang_nhap/register.php') ?>">
 
                 <input type="hidden"
                        name="csrf_token"
@@ -275,7 +274,7 @@ require 'header.php';
 
                 Đã có tài khoản?
 
-                <a href="<?= url('login.php') ?>">
+                <a href="<?= url('frontend/dang_nhap/login.php') ?>">
                     Đăng nhập
                 </a>
 
@@ -287,4 +286,4 @@ require 'header.php';
 
 </main>
 
-<?php require 'footer.php'; ?>
+<?php require __DIR__ . '/../giao_dien_chung/footer.php'; ?>

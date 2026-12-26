@@ -1,7 +1,6 @@
-
 <?php
 
-require_once __DIR__ . '/../functions.php';
+require_once __DIR__ . '/../../backend/xu_ly_chung/functions.php';
 
 $admin = requireRole('admin');
 
@@ -135,8 +134,7 @@ if ($paymentId && $paymentId > 0) {
 
     if (!$selected) {
 
-        http_response_code(404);
-        exit('Không tìm thấy giao dịch.');
+        abortPage(404, 'Không tìm thấy giao dịch.');
     }
 
     // Lay nhat ky webhook
@@ -159,67 +157,13 @@ if ($paymentId && $paymentId > 0) {
     $stmt->close();
 }
 
-require __DIR__ . '/../header.php';
+require __DIR__ . '/../giao_dien_chung/header.php';
 ?>
 
 <main class="container manage-container">
 
-    <div class="manage-layout">
+    <div>
 
-        <!-- SIDEBAR -->
-
-        <aside class="manage-sidebar">
-
-            <div class="manage-brand">
-
-                <i class="fa-solid fa-shield-halved"></i>
-
-                <div>
-                    <strong>Admin Center</strong>
-                    <small>Quản trị hệ thống</small>
-                </div>
-
-            </div>
-
-            <a href="<?= url('admin/index.php') ?>">
-                <i class="fa-solid fa-gauge-high"></i>
-                Tổng quan
-            </a>
-
-            <a href="<?= url('quanlysanpham.php') ?>">
-                <i class="fa-solid fa-box"></i>
-                Sản phẩm
-            </a>
-
-            <a href="<?= url('admin/danhmuc.php') ?>">
-                <i class="fa-solid fa-layer-group"></i>
-                Danh mục
-            </a>
-
-            <a href="<?= url('donhang.php') ?>">
-                <i class="fa-solid fa-bag-shopping"></i>
-                Đơn hàng
-            </a>
-
-            <a href="<?= url('admin/taikhoan.php') ?>">
-                <i class="fa-solid fa-users"></i>
-                Tài khoản
-            </a>
-
-            <a href="<?= url('admin/voucher.php') ?>">
-                <i class="fa-solid fa-ticket"></i>
-                Voucher
-            </a>
-
-            <a class="active"
-               href="<?= url('admin/thanhtoan.php') ?>">
-
-                <i class="fa-solid fa-wallet"></i>
-                Thanh toán
-
-            </a>
-
-        </aside>
 
         <div class="manage-content">
 
@@ -413,7 +357,7 @@ require __DIR__ . '/../header.php';
 
                         <a class="btn btn-primary"
                            href="<?= url(
-                               'donhang.php?id='
+                               'frontend/shopping/donhang.php?id='
                                . $selected['order_id']
                            ) ?>">
 
@@ -423,7 +367,7 @@ require __DIR__ . '/../header.php';
 
                         <a class="btn btn-outline"
                            href="<?= url(
-                               'admin/thanhtoan.php'
+                               'frontend/admin/thanhtoan.php'
                            ) ?>">
 
                             Đóng chi tiết
@@ -518,6 +462,61 @@ require __DIR__ . '/../header.php';
                 </section>
 
             <?php endif; ?>
+
+            <!-- DOI SOAT VOI DON HANG -->
+
+            <?php
+            $mismatches = dbAll(
+                "SELECT p.id, o.order_code, p.amount, o.total, p.status,
+                        o.payment_status
+                 FROM payments p JOIN orders o ON o.id = p.order_id
+                 WHERE p.amount <> o.total
+                 OR (p.status = 'paid' AND o.payment_status <> 'paid')
+                 OR (p.status <> 'paid' AND o.payment_status = 'paid')
+                 OR (p.status = 'paid' AND NOT EXISTS (
+                    SELECT 1 FROM payment_events ev
+                    WHERE ev.payment_id = p.id AND ev.signature_valid = 1
+                    AND ev.result = 'applied'))
+                 ORDER BY p.id DESC LIMIT 50"
+            );
+
+            $refunds = dbRow(
+                "SELECT COUNT(*) AS total,
+                        COALESCE(SUM(refund_amount), 0) AS amount
+                 FROM support_requests WHERE status = 'refunded'"
+            );
+            ?>
+
+            <section class="manage-panel">
+
+                <h2>Đối soát</h2>
+
+                <p>
+                    Đã hoàn tiền <?= (int) $refunds['total'] ?> yêu cầu,
+                    tổng <?= money($refunds['amount']) ?>.
+                    <a href="<?= url('frontend/admin/yeucau.php') ?>">
+                        <strong>Quản lý hoàn tiền</strong></a>
+                </p>
+
+                <?php if (!$mismatches): ?>
+                    <p class="alert alert-success">
+                        Mọi giao dịch khớp với đơn hàng và có xác nhận từ cổng thanh toán.
+                    </p>
+                <?php endif; ?>
+
+                <?php foreach ($mismatches as $m): ?>
+                    <p class="alert alert-error">
+                        Đơn <?= e($m['order_code']) ?>: giao dịch
+                        <?= money($m['amount']) ?>
+                        (<?= e(demoPaymentStatus($m['status'])) ?>),
+                        đơn <?= money($m['total']) ?>
+                        (<?= e(paymentStatusText($m['payment_status'])) ?>).
+                        <a href="?id=<?= (int) $m['id'] ?>#payment-detail">
+                            <strong>Kiểm tra</strong></a>
+                    </p>
+                <?php endforeach; ?>
+
+            </section>
 
             <!-- DANH SACH GIAO DICH -->
 
@@ -617,7 +616,7 @@ require __DIR__ . '/../header.php';
 
                                     <a class="action-edit"
                                        href="<?= url(
-                                           'admin/thanhtoan.php?id='
+                                           'frontend/admin/thanhtoan.php?id='
                                            . $p['id']
                                            . '#payment-detail'
                                        ) ?>">
@@ -692,4 +691,4 @@ require __DIR__ . '/../header.php';
 
 </main>
 
-<?php require __DIR__ . '/../footer.php'; ?>
+<?php require __DIR__ . '/../giao_dien_chung/footer.php'; ?>

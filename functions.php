@@ -1,6 +1,9 @@
 <?php
 
-require_once __DIR__ . '/ketnoi.php';
+// Thu muc goc cua website (chua index.php)
+define('ROOT', dirname(__DIR__, 2));
+
+require_once __DIR__ . '/../co_so_du_lieu/ketnoi.php';
 
 // ========================================
 // 1. CAC HAM DUNG CHUNG
@@ -43,10 +46,10 @@ function productImage($filename)
     $filename = basename((string) $filename);
 
     if ($filename !== '' &&
-        is_file(__DIR__ . '/images/' . $filename)) {
+        is_file(ROOT . '/frontend/images/' . $filename)) {
 
         return url(
-            'images/' . rawurlencode($filename)
+            'frontend/images/' . rawurlencode($filename)
         );
     }
 
@@ -105,8 +108,7 @@ function verifyCsrf()
             $token
         )) {
 
-        http_response_code(403);
-        exit('Yêu cầu không hợp lệ.');
+        abortPage(403, 'Yêu cầu không hợp lệ.');
     }
 }
 
@@ -123,7 +125,7 @@ function currentUser()
 
     $stmt = $conn->prepare(
         "SELECT id, fullname, email,
-                phone, address, role, status
+                phone, address, role, status, password
          FROM users
          WHERE id = ? AND status = 1"
     );
@@ -136,9 +138,21 @@ function currentUser()
     $stmt->close();
 
     if (!$user) {
-        unset($_SESSION['user_id']);
+        unset($_SESSION['user_id'], $_SESSION['password_mark']);
         return null;
     }
+
+    // Doi mat khau thi cac phien dang nhap cu het hieu luc
+    $mark = substr(hash('sha256', $user['password']), 0, 20);
+
+    unset($user['password']);
+
+    if (($_SESSION['password_mark'] ?? $mark) !== $mark) {
+        unset($_SESSION['user_id'], $_SESSION['password_mark']);
+        return null;
+    }
+
+    $_SESSION['password_mark'] = $mark;
 
     return $user;
 }
@@ -153,22 +167,25 @@ function requireLogin()
     $user = currentUser();
 
     if (!$user) {
-        redirect('login.php');
+
+        // Nho trang dang xem de quay lai sau khi dang nhap
+        if (($_SERVER['REQUEST_METHOD'] ?? '') === 'GET') {
+            $_SESSION['after_login'] = $_SERVER['REQUEST_URI'] ?? '';
+        }
+
+        abortPage(401, 'Vui lòng đăng nhập để tiếp tục.');
     }
 
     return $user;
 }
 
+// $role: mot vai tro hoac danh sach vai tro duoc phep
 function requireRole($role)
 {
     $user = requireLogin();
 
-    if ($user['role'] !== $role) {
-        http_response_code(403);
-
-        exit(
-            'Bạn không có quyền truy cập trang này.'
-        );
+    if (!in_array($user['role'], (array) $role, true)) {
+        abortPage(403, 'Bạn không có quyền truy cập trang này.');
     }
 
     return $user;
@@ -179,11 +196,11 @@ function redirectByRole($role)
     switch ($role) {
 
         case 'admin':
-            redirect('admin/index.php');
+            redirect('frontend/admin/index.php');
             break;
 
         case 'seller':
-            redirect('seller/index.php');
+            redirect('frontend/seller/index.php');
             break;
 
         default:
@@ -291,8 +308,8 @@ function uploadProductImage($file)
         . '.'
         . $allowed[$info[2]];
 
-    $destination = __DIR__
-        . '/images/'
+    $destination = ROOT
+        . '/frontend/images/'
         . $filename;
 
     if (!move_uploaded_file(
@@ -375,15 +392,28 @@ function takeShopMessage()
 // 6. VOUCHER VA PHI VAN CHUYEN
 // ========================================
 
-function shippingFee($subtotal)
+function shippingFee($subtotal, $method = 'standard')
 {
-    return $subtotal >= 500000 ? 0 : 30000;
+    $options = shippingOptions();
+
+    if (!isset($options[$method])) {
+        throw new DomainException('Phương thức vận chuyển không hợp lệ.');
+    }
+
+    // Mien phi chi ap dung cho giao tieu chuan
+    if ($method === 'standard' &&
+        $subtotal >= (int) setting('ship_free_min', '500000')) {
+        return 0;
+    }
+
+    return $options[$method][1];
 }
 
 function calculateVoucher(
     $code,
     $subtotal,
-    $lock = false
+    $lock = false,
+    $items = []
 ) {
     global $conn;
 
@@ -416,6 +446,24 @@ function calculateVoucher(
         );
     }
 
+    // Voucher cua cua hang chi tinh tren hang cua cua hang do
+    if ($voucher['seller_id'] !== null) {
+
+        $subtotal = 0;
+
+        foreach ($items as $item) {
+            if ((int) $item['seller_id'] === (int) $voucher['seller_id']) {
+                $subtotal += $item['line_total'];
+            }
+        }
+
+        if ($subtotal === 0) {
+            throw new DomainException(
+                'Mã giảm giá này chỉ dùng cho sản phẩm của cửa hàng phát hành.'
+            );
+        }
+    }
+
     $today = date('Y-m-d');
 
     if ($today < $voucher['start_date'] ||
@@ -444,7 +492,7 @@ function calculateVoucher(
     if ($voucher['discount_type'] === 'percent') {
 
         $discount = (int) floor(
-            $subtotal * ($voucher['discount_value'] / 100)
+            $subtotal * (int) $voucher['discount_value'] / 100
         );
 
     } else {
@@ -477,28 +525,35 @@ function calculateVoucher(
 function checkoutQuote(
     $userId,
     $code = '',
-    $lock = false
+    $lock = false,
+    $shippingMethod = 'standard'
 ) {
     global $conn;
 
     $sql = "SELECT
                 p.id AS product_id,
                 p.seller_id,
-                p.name,
+                ci.variant_id,
+                IF(v.id IS NULL, p.name,
+                    CONCAT(p.name, ' (', v.name, ')')) AS name,
                 p.sku,
                 p.image,
                 p.price,
-                p.stock,
-                p.status,
-                c.status AS category_status,
+                IF(ci.variant_id > 0, COALESCE(v.stock, 0),
+                    IF(EXISTS (SELECT 1 FROM product_variants pv
+                        WHERE pv.product_id = p.id), 0, p.stock)) AS stock,
+                " . visibleSql() . " AS status,
+                1 AS category_status,
                 ci.quantity
             FROM cart_items ci
             JOIN products p
                 ON p.id = ci.product_id
             JOIN categories c
                 ON c.id = p.category_id
+            LEFT JOIN product_variants v
+                ON v.id = ci.variant_id AND v.product_id = p.id
             WHERE ci.user_id = ?
-            ORDER BY p.id ASC";
+            ORDER BY p.id ASC, ci.variant_id ASC";
 
     if ($lock) {
         $sql .= " FOR UPDATE";
@@ -561,10 +616,10 @@ function checkoutQuote(
     unset($item);
 
     $voucher = calculateVoucher(
-        $code, $subtotal, $lock
+        $code, $subtotal, $lock, $items
     );
 
-    $shipping = shippingFee($subtotal);
+    $shipping = shippingFee($subtotal, $shippingMethod);
 
     $total = $subtotal
         + $shipping
@@ -574,6 +629,7 @@ function checkoutQuote(
         'items' => $items,
         'subtotal' => $subtotal,
         'shipping' => $shipping,
+        'shipping_method' => $shippingMethod,
         'voucher_id' => $voucher['id'],
         'voucher_code' => $voucher['code'],
         'discount' => $voucher['discount'],
@@ -589,6 +645,7 @@ function checkoutSignature($quote)
 
             return [
                 (int) $item['product_id'],
+                (int) $item['variant_id'],
                 (int) $item['quantity'],
                 (int) $item['price']
             ];
@@ -596,6 +653,7 @@ function checkoutSignature($quote)
         }, $quote['items']),
 
         'voucher_id' => $quote['voucher_id'],
+        'shipping_method' => $quote['shipping_method'],
         'subtotal' => $quote['subtotal'],
         'shipping' => $quote['shipping'],
         'discount' => $quote['discount'],
@@ -642,7 +700,7 @@ function paymentStatusText($status)
 
 function demoChecksumKey()
 {
-    $path = dirname(__DIR__, 2)
+    $path = dirname(ROOT, 2)
         . '/qlbanhang-demo.key';
 
     if (!is_readable($path)) {
@@ -802,82 +860,8 @@ function closeDemoPayment(
     $orderId = (int) $order['id'];
     $paymentId = (int) $payment['id'];
 
-    // Lay danh sach san pham can hoan kho
-    $stmt = $conn->prepare(
-        "SELECT product_id, quantity
-         FROM order_items
-         WHERE order_id = ?
-         ORDER BY product_id"
-    );
-
-    $stmt->bind_param('i', $orderId);
-    $stmt->execute();
-
-    $items = $stmt->get_result()
-                  ->fetch_all(MYSQLI_ASSOC);
-
-    $stmt->close();
-
-    if (!$items) {
-
-        throw new DomainException(
-            'Không tìm thấy chi tiết đơn hàng.'
-        );
-    }
-
-    // Hoan lai ton kho
-    $stmt = $conn->prepare(
-        "UPDATE products
-         SET stock = stock + ?
-         WHERE id = ?"
-    );
-
-    foreach ($items as $item) {
-
-        $qty = (int) $item['quantity'];
-        $productId = (int) $item['product_id'];
-
-        $stmt->bind_param(
-            'ii', $qty, $productId
-        );
-
-        $stmt->execute();
-
-        if ($stmt->affected_rows !== 1) {
-
-            throw new DomainException(
-                'Không thể hoàn lại tồn kho.'
-            );
-        }
-    }
-
-    $stmt->close();
-
-    // Hoan lai luot su dung voucher
-    if ($order['voucher_id'] !== null) {
-
-        $voucherId = (int) $order['voucher_id'];
-
-        $stmt = $conn->prepare(
-            "UPDATE vouchers
-             SET used_count = used_count - 1
-             WHERE id = ?
-             AND used_count > 0"
-        );
-
-        $stmt->bind_param('i', $voucherId);
-
-        $stmt->execute();
-
-        if ($stmt->affected_rows !== 1) {
-
-            throw new DomainException(
-                'Không thể hoàn lượt voucher.'
-            );
-        }
-
-        $stmt->close();
-    }
+    // Hoan ton kho, luot voucher va dong phan don cua cac cua hang
+    restoreOrder($order, 'Hoàn kho đơn');
 
     // Cap nhat giao dich
     $stmt = $conn->prepare(
@@ -1117,6 +1101,12 @@ function sendDemoWebhook(
         'code' => $success ? '00' : '99'
     ];
 
+    return postDemoWebhook($data);
+}
+
+// Ky du lieu va gui toi webhook cuc bo
+function postDemoWebhook(array $data)
+{
     $payload = json_encode([
         'data' => $data,
         'signature' => demoSign($data)
@@ -1124,7 +1114,8 @@ function sendDemoWebhook(
 
     // Dia chi webhook cuc bo
     $endpoint =
-        'http://127.0.0.1/qlbanhang/webhook.php';
+        'http://127.0.0.1:' . (int) ($_SERVER['SERVER_PORT'] ?? 80)
+        . url('backend/xac_nhan_thanh_toan/webhook.php');
 
     $ch = curl_init($endpoint);
 
@@ -1251,11 +1242,13 @@ function retryDemoOrder($orderId, $userId)
         $stmt = $conn->prepare(
             "SELECT
                 oi.product_id,
+                oi.variant_id,
                 oi.quantity,
                 p.name,
-                p.stock,
-                p.status,
-                c.status AS category_status,
+                IF(oi.variant_id > 0, COALESCE(v.stock, 0),
+                    p.stock) AS stock,
+                " . visibleSql() . " AS status,
+                1 AS category_status,
                 COALESCE(ci.quantity, 0) AS cart_qty
 
              FROM order_items oi
@@ -1266,8 +1259,12 @@ function retryDemoOrder($orderId, $userId)
              JOIN categories c
                 ON c.id = p.category_id
 
+             LEFT JOIN product_variants v
+                ON v.id = oi.variant_id
+
              LEFT JOIN cart_items ci
                 ON ci.product_id = p.id
+                AND ci.variant_id = oi.variant_id
                 AND ci.user_id = ?
 
              WHERE oi.order_id = ?
@@ -1300,9 +1297,10 @@ function retryDemoOrder($orderId, $userId)
             "INSERT INTO cart_items (
                 user_id,
                 product_id,
+                variant_id,
                 quantity
             )
-            VALUES (?, ?, ?)
+            VALUES (?, ?, ?, ?)
 
             ON DUPLICATE KEY UPDATE
             quantity = VALUES(quantity)"
@@ -1329,10 +1327,13 @@ function retryDemoOrder($orderId, $userId)
 
             $productId = (int) $item['product_id'];
 
+            $variantId = (int) $item['variant_id'];
+
             $stmt->bind_param(
-                'iii',
+                'iiii',
                 $userId,
                 $productId,
+                $variantId,
                 $qty
             );
 
@@ -1350,3 +1351,871 @@ function retryDemoOrder($orderId, $userId)
         throw $ex;
     }
 }
+
+// ========================================
+// LOI PHAN QUYEN: ADMIN - SELLER - CUSTOMER
+// Moi kiem tra quyen deu thuc hien o may chu.
+// ========================================
+
+// ========================================
+// 16. TRUY VAN CSDL NGAN GON (LUON DUNG PREPARED STATEMENT)
+// ========================================
+
+function dbQuery($sql, array $params = [])
+{
+    global $conn;
+
+    $stmt = $conn->prepare($sql);
+
+    if ($params) {
+
+        $types = '';
+
+        foreach ($params as $value) {
+            $types .= is_int($value) ? 'i' : 's';
+        }
+
+        $params = array_values($params);
+
+        $stmt->bind_param($types, ...$params);
+    }
+
+    $stmt->execute();
+
+    return $stmt;
+}
+
+function dbAll($sql, array $params = [])
+{
+    return dbQuery($sql, $params)
+        ->get_result()->fetch_all(MYSQLI_ASSOC);
+}
+
+function dbRow($sql, array $params = [])
+{
+    return dbQuery($sql, $params)->get_result()->fetch_assoc();
+}
+
+function dbVal($sql, array $params = [])
+{
+    $row = dbQuery($sql, $params)->get_result()->fetch_row();
+
+    return $row ? $row[0] : null;
+}
+
+function dbRun($sql, array $params = [])
+{
+    return dbQuery($sql, $params)->affected_rows;
+}
+
+// ========================================
+// 17. TRANG LOI 401, 403, 404
+// ========================================
+
+function abortPage($code, $message)
+{
+    global $conn;
+
+    http_response_code($code);
+
+    $wantsJson = strpos(
+        $_SERVER['HTTP_ACCEPT'] ?? '',
+        'application/json'
+    ) === 0 || ($_GET['status'] ?? '') === '1';
+
+    if ($wantsJson) {
+
+        header('Content-Type: application/json; charset=utf-8');
+
+        echo json_encode(
+            ['error' => $code, 'message' => $message],
+            JSON_UNESCAPED_UNICODE
+        );
+
+        exit;
+    }
+
+    $titles = [
+        400 => 'Yêu cầu không hợp lệ',
+        401 => 'Bạn cần đăng nhập',
+        403 => 'Không có quyền truy cập',
+        404 => 'Không tìm thấy trang'
+    ];
+
+    $pageTitle = $titles[$code] ?? 'Có lỗi xảy ra';
+
+    require_once __DIR__ . '/../../frontend/giao_dien_chung/header.php';
+
+    echo '<main class="container shopping-page"><div class="shopping-empty error-page">'
+        . '<div class="error-code">' . (int) $code . '</div>'
+        . '<h2>' . e($pageTitle) . '</h2><p>' . e($message) . '</p>'
+        . '<a class="btn btn-primary" href="'
+        . e(url($code === 401 ? 'frontend/dang_nhap/login.php' : homeOf(currentUser()))) . '">'
+        . ($code === 401 ? 'Đăng nhập' : 'Về trang chính')
+        . '</a></div></main>';
+
+    require __DIR__ . '/../../frontend/giao_dien_chung/footer.php';
+
+    exit;
+}
+
+function homeOf($user)
+{
+    $homes = [
+        'admin' => 'frontend/admin/index.php',
+        'seller' => 'frontend/seller/index.php'
+    ];
+
+    return $homes[$user['role'] ?? ''] ?? 'index.php';
+}
+
+// ========================================
+// 18. NHAT KY HOAT DONG
+// ========================================
+
+function audit($action, $target, $detail = '')
+{
+    $user = currentUser();
+
+    dbRun(
+        "INSERT INTO audit_logs
+            (actor_id, actor_name, actor_role, action, target, detail, ip)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [
+            $user ? (int) $user['id'] : null,
+            $user['fullname'] ?? 'Hệ thống',
+            $user['role'] ?? 'system',
+            $action,
+            $target,
+            mb_substr($detail, 0, 1000),
+            $_SERVER['REMOTE_ADDR'] ?? ''
+        ]
+    );
+}
+
+// ========================================
+// 19. CAU HINH HE THONG
+// ========================================
+
+function setting($name, $default = '')
+{
+    static $settings = null;
+
+    if ($settings === null) {
+
+        try {
+            $settings = array_column(
+                dbAll("SELECT name, value FROM settings"),
+                'value',
+                'name'
+            );
+        } catch (mysqli_sql_exception $ex) {
+            $settings = [];
+        }
+    }
+
+    return $settings[$name] ?? $default;
+}
+
+function shippingOptions()
+{
+    return [
+        'standard' => [
+            'Giao tiêu chuẩn', (int) setting('ship_fee', '30000')
+        ],
+        'express' => [
+            'Giao nhanh', (int) setting('ship_express', '50000')
+        ]
+    ];
+}
+
+// ========================================
+// 20. CUA HANG VA SAN PHAM DUOC PHEP HIEN THI
+// ========================================
+
+// Dieu kien SQL: p = products, c = categories
+function visibleSql()
+{
+    return "(p.status = 1 AND p.approval = 'approved' AND c.status = 1
+        AND NOT EXISTS (SELECT 1 FROM categories pc
+            WHERE pc.id = c.parent_id AND pc.status = 0)
+        AND (p.seller_id IS NULL OR EXISTS (
+            SELECT 1 FROM users su
+            LEFT JOIN shops sh ON sh.seller_id = su.id
+            WHERE su.id = p.seller_id AND su.status = 1
+            AND su.role = 'seller'
+            AND COALESCE(sh.status, 'active') = 'active')))";
+}
+
+function shopOf($sellerId)
+{
+    $sql = "SELECT * FROM shops WHERE seller_id = ?";
+    $shop = dbRow($sql, [(int) $sellerId]);
+
+    if (!$shop) {
+
+        dbRun(
+            "INSERT IGNORE INTO shops (seller_id, name, phone, email, address)
+             SELECT id, fullname, phone, email, address FROM users
+             WHERE id = ? AND role = 'seller'",
+            [(int) $sellerId]
+        );
+
+        $shop = dbRow($sql, [(int) $sellerId]);
+    }
+
+    return $shop;
+}
+
+// Seller bi dinh chi chi duoc xem, khong duoc dang ban them
+function requireActiveShop($user)
+{
+    if ($user['role'] !== 'seller') {
+        return;
+    }
+
+    $shop = shopOf((int) $user['id']);
+
+    if (!$shop || $shop['status'] !== 'active') {
+
+        throw new DomainException(
+            'Cửa hàng đang bị tạm đình chỉ: '
+            . ($shop['violation_note'] ?? 'vui lòng liên hệ quản trị viên.')
+        );
+    }
+}
+
+// ========================================
+// 21. TON KHO VA PHAN LOAI SAN PHAM
+// ========================================
+
+function variantsOf($productId)
+{
+    return dbAll(
+        "SELECT * FROM product_variants WHERE product_id = ? ORDER BY id",
+        [(int) $productId]
+    );
+}
+
+function logStock($productId, $variantId, $change, $reason)
+{
+    $user = currentUser();
+
+    dbRun(
+        "INSERT INTO stock_logs
+            (product_id, variant_id, user_id, change_qty, stock_after, reason)
+         SELECT id, ?, ?, ?, stock, ? FROM products WHERE id = ?",
+        [
+            (int) $variantId,
+            $user ? (int) $user['id'] : null,
+            (int) $change,
+            $reason,
+            (int) $productId
+        ]
+    );
+}
+
+// Tang (+) hoac giam (-) ton kho, khong bao gio am
+function changeStock($productId, $variantId, $change, $reason)
+{
+    $productId = (int) $productId;
+    $variantId = (int) $variantId;
+    $change = (int) $change;
+
+    if ($change === 0) {
+        return;
+    }
+
+    $ok = dbRun(
+        "UPDATE products SET stock = stock + ?
+         WHERE id = ? AND CAST(stock AS SIGNED) + ? >= 0",
+        [$change, $productId, $change]
+    ) === 1;
+
+    if ($ok && $variantId > 0) {
+
+        $exists = dbVal(
+            "SELECT id FROM product_variants WHERE id = ? FOR UPDATE",
+            [$variantId]
+        );
+
+        // Phan loai da bi xoa: chi cong lai vao tong ton kho
+        if ($exists) {
+
+            $ok = dbRun(
+                "UPDATE product_variants SET stock = stock + ?
+                 WHERE id = ? AND product_id = ?
+                 AND CAST(stock AS SIGNED) + ? >= 0",
+                [$change, $variantId, $productId, $change]
+            ) === 1;
+
+        } elseif ($change < 0) {
+
+            $ok = false;
+        }
+    }
+
+    if (!$ok) {
+        throw new DomainException('Sản phẩm không đủ tồn kho.');
+    }
+
+    logStock($productId, $variantId, $change, $reason);
+}
+
+// Hoan ton kho va luot voucher khi don bi huy
+function restoreOrder($order, $reason)
+{
+    $items = dbAll(
+        "SELECT product_id, variant_id, quantity FROM order_items
+         WHERE order_id = ? ORDER BY product_id, variant_id",
+        [(int) $order['id']]
+    );
+
+    if (!$items) {
+        throw new DomainException('Đơn hàng không có chi tiết sản phẩm.');
+    }
+
+    foreach ($items as $item) {
+
+        changeStock(
+            $item['product_id'],
+            $item['variant_id'],
+            (int) $item['quantity'],
+            $reason . ' ' . $order['order_code']
+        );
+    }
+
+    if ($order['voucher_id'] !== null) {
+
+        dbRun(
+            "UPDATE vouchers SET used_count = used_count - 1
+             WHERE id = ? AND used_count > 0",
+            [(int) $order['voucher_id']]
+        );
+    }
+
+    dbRun(
+        "UPDATE order_fulfilments SET status = 'cancelled' WHERE order_id = ?",
+        [(int) $order['id']]
+    );
+}
+
+// ========================================
+// 22. TRANG THAI DON THEO TUNG CUA HANG
+// ========================================
+
+// Admin chuyen ca don: keo cac cua hang theo kip
+function pushFulfilments($orderId, $status)
+{
+    dbRun(
+        "UPDATE order_fulfilments SET status = ?
+         WHERE order_id = ? AND status <> 'cancelled'
+         AND FIELD(status, 'pending', 'confirmed', 'shipping', 'completed')
+           < FIELD(?, 'pending', 'confirmed', 'shipping', 'completed')",
+        [$status, (int) $orderId, $status]
+    );
+
+    // Admin hoan thanh don: coi nhu khach da nhan du hang
+    if ($status === 'completed') {
+        markReceived($orderId);
+    }
+}
+
+// Ghi nhan khach da nhan hang ($sellerId = null: moi cua hang trong don)
+function markReceived($orderId, $sellerId = null)
+{
+    return dbRun(
+        "UPDATE order_fulfilments SET received_at = NOW()
+         WHERE order_id = ? AND (? = -1 OR seller_id = ?)
+         AND status = 'completed' AND received_at IS NULL",
+        [
+            (int) $orderId,
+            $sellerId === null ? -1 : (int) $sellerId,
+            (int) $sellerId
+        ]
+    );
+}
+
+// Khach quen bam xac nhan: tu dong nhan sau so ngay duoc doi tra
+function autoReceive()
+{
+    global $conn;
+
+    $late = dbAll(
+        "SELECT f.order_id, f.seller_id FROM order_fulfilments f
+         WHERE f.status = 'completed' AND f.received_at IS NULL
+         AND f.updated_at < NOW() - INTERVAL ? DAY
+         AND NOT EXISTS (SELECT 1 FROM support_requests r
+            WHERE r.order_id = f.order_id AND r.type = 'return'
+            AND r.status = 'pending')
+         LIMIT 50",
+        [max(1, (int) setting('return_days', '7'))]
+    );
+
+    foreach ($late as $part) {
+
+        $conn->begin_transaction();
+
+        try {
+            // Khoa don truoc, cung thu tu voi cac trang khac
+            dbVal(
+                "SELECT id FROM orders WHERE id = ? FOR UPDATE",
+                [(int) $part['order_id']]
+            );
+            markReceived($part['order_id'], $part['seller_id']);
+            syncOrderStatus($part['order_id']);
+            $conn->commit();
+        } catch (Throwable $ex) {
+            $conn->rollback();
+            error_log($ex->getMessage());
+        }
+    }
+}
+
+// Ten trang thai phan don cua mot cua hang
+function fulfilmentText($part)
+{
+    if ($part['status'] !== 'completed') {
+        return orderStatusText($part['status']);
+    }
+
+    return $part['received_at'] ? 'Đã nhận hàng' : 'Đã giao, chờ xác nhận';
+}
+
+// Ten trang thai ca don, co tinh buoc cho khach nhan hang
+function orderStageText($order)
+{
+    if ($order['status'] === 'shipping') {
+
+        $left = dbRow(
+            "SELECT SUM(status <> 'completed') AS moving,
+                    SUM(received_at IS NULL) AS waiting
+             FROM order_fulfilments
+             WHERE order_id = ? AND status <> 'cancelled'",
+            [(int) $order['id']]
+        );
+
+        if ($left && $left['moving'] !== null && (int) $left['moving'] === 0) {
+            return (int) $left['waiting'] === 0
+                ? 'Đã nhận hàng'
+                : 'Đã giao, chờ xác nhận';
+        }
+    }
+
+    return orderStatusText($order['status']);
+}
+
+// Bieu thuc SQL: khach da nhan san pham oi trong don o
+function receivedSql()
+{
+    return "(o.status = 'completed' OR EXISTS (
+        SELECT 1 FROM order_fulfilments rf
+        WHERE rf.order_id = oi.order_id
+        AND rf.seller_id = COALESCE(oi.seller_id, 0)
+        AND rf.received_at IS NOT NULL AND rf.status = 'completed'))";
+}
+
+// Seller cap nhat phan cua minh: don chung theo cua hang cham nhat
+function syncOrderStatus($orderId)
+{
+    $rank = ['pending' => 0, 'confirmed' => 1, 'shipping' => 2, 'completed' => 3];
+
+    $order = dbRow(
+        "SELECT status, payment_status FROM orders WHERE id = ? FOR UPDATE",
+        [(int) $orderId]
+    );
+
+    if (!$order || !isset($rank[$order['status']])) {
+        return;
+    }
+
+    $lowest = 3;
+
+    foreach (dbAll(
+        "SELECT status, received_at FROM order_fulfilments
+         WHERE order_id = ? AND status <> 'cancelled'",
+        [(int) $orderId]
+    ) as $part) {
+
+        $level = $rank[$part['status']] ?? 0;
+
+        // Cua hang bao da giao nhung khach chua xac nhan thi chua hoan thanh
+        if ($level === 3 && !$part['received_at']) {
+            $level = 2;
+        }
+
+        $lowest = min($lowest, $level);
+    }
+
+    // Seller khong duoc tu xac nhan da thu tien COD
+    if ($lowest === 3 && $order['payment_status'] !== 'paid') {
+        $lowest = 2;
+    }
+
+    if ($lowest > $rank[$order['status']]) {
+
+        dbRun(
+            "UPDATE orders SET status = ? WHERE id = ?",
+            [array_search($lowest, $rank, true), (int) $orderId]
+        );
+    }
+}
+
+// ========================================
+// 23. YEU CAU HUY, DOI TRA, HOAN TIEN
+// ========================================
+
+function requestTypeText($type)
+{
+    $labels = [
+        'cancel' => 'Hủy đơn',
+        'return' => 'Đổi trả / hoàn tiền',
+        'payment' => 'Hỗ trợ thanh toán'
+    ];
+
+    return $labels[$type] ?? $type;
+}
+
+function requestStatusText($status)
+{
+    $labels = [
+        'pending' => 'Chờ xử lý',
+        'approved' => 'Đã duyệt, chờ hoàn tiền',
+        'refunded' => 'Đã hoàn tiền',
+        'resolved' => 'Đã giải quyết',
+        'rejected' => 'Từ chối'
+    ];
+
+    return $labels[$status] ?? $status;
+}
+
+// So tien hoan do may chu tinh, khong nhan tu trinh duyet
+function refundAmount($order, $sellerId)
+{
+    if ((int) $sellerId === 0) {
+        return (int) $order['total'];
+    }
+
+    $part = (int) dbVal(
+        "SELECT COALESCE(SUM(line_total), 0) FROM order_items
+         WHERE order_id = ? AND seller_id = ?",
+        [(int) $order['id'], (int) $sellerId]
+    );
+
+    $goods = (int) $order['subtotal'];
+
+    return $goods > 0
+        ? (int) floor(
+            $part * ($goods - (int) $order['discount_amount']) / $goods
+        )
+        : 0;
+}
+
+// Gui lenh hoan tien sang cong thanh toan (webhook co chu ky)
+function sendRefund($requestId)
+{
+    $request = dbRow(
+        "SELECT r.id, r.status, r.refund_amount, p.gateway_order_code,
+                p.payment_link_id, p.currency
+         FROM support_requests r
+         JOIN payments p ON p.order_id = r.order_id
+            AND p.provider = 'demo' AND p.status = 'paid'
+         WHERE r.id = ?",
+        [(int) $requestId]
+    );
+
+    if (!$request || $request['status'] !== 'approved') {
+        throw new DomainException('Yêu cầu không ở trạng thái chờ hoàn tiền.');
+    }
+
+    return postDemoWebhook([
+        'orderCode' => (int) $request['gateway_order_code'],
+        'amount' => (int) $request['refund_amount'],
+        'currency' => $request['currency'],
+        'paymentLinkId' => $request['payment_link_id'],
+        'reference' => 'REFUND-' . $request['id'],
+        'code' => 'RF'
+    ]);
+}
+
+// Webhook goi ham nay SAU KHI da xac minh chu ky
+function applyRefundWebhook(array $data)
+{
+    global $conn;
+
+    if (!preg_match('/^REFUND-(\d+)$/', $data['reference'], $m)) {
+        return [400, 'Invalid refund reference'];
+    }
+
+    $conn->begin_transaction();
+
+    $request = dbRow(
+        "SELECT r.*, p.gateway_order_code, p.payment_link_id,
+                p.currency, p.amount AS paid_amount, p.status AS pay_status
+         FROM support_requests r
+         JOIN payments p ON p.order_id = r.order_id AND p.provider = 'demo'
+         WHERE r.id = ? FOR UPDATE",
+        [(int) $m[1]]
+    );
+
+    if (!$request) {
+        $conn->rollback();
+        return [404, 'Refund not found'];
+    }
+
+    if ($request['status'] === 'refunded') {
+        $conn->rollback();
+        return [200, 'Duplicate refund'];
+    }
+
+    $already = (int) dbVal(
+        "SELECT COALESCE(SUM(refund_amount), 0) FROM support_requests
+         WHERE order_id = ? AND status = 'refunded'",
+        [(int) $request['order_id']]
+    );
+
+    if ($request['status'] !== 'approved' ||
+        $request['pay_status'] !== 'paid' ||
+        (int) $request['gateway_order_code'] !== $data['orderCode'] ||
+        $request['payment_link_id'] !== $data['paymentLinkId'] ||
+        $request['currency'] !== $data['currency'] ||
+        (int) $request['refund_amount'] !== $data['amount'] ||
+        $already + $data['amount'] > (int) $request['paid_amount']) {
+
+        $conn->rollback();
+        return [422, 'Refund information mismatch'];
+    }
+
+    dbRun(
+        "UPDATE support_requests
+         SET status = 'refunded', refund_ref = ?, refunded_at = NOW()
+         WHERE id = ?",
+        [$data['reference'], (int) $request['id']]
+    );
+
+    audit(
+        'refund_confirmed',
+        'request#' . $request['id'],
+        'Cổng thanh toán xác nhận hoàn ' . money($data['amount'])
+    );
+
+    $conn->commit();
+
+    return [200, 'Refund processed'];
+}
+
+// Bieu thuc SQL: san pham oi thuoc phan da hoan tien
+function refundedSql()
+{
+    return "EXISTS (SELECT 1 FROM support_requests rq
+        WHERE rq.order_id = oi.order_id AND rq.status = 'refunded'
+        AND (rq.seller_id = 0 OR rq.seller_id = oi.seller_id))";
+}
+
+// ========================================
+// 24. XU LY FORM VA KHUNG TRANG DUNG CHUNG
+// ========================================
+
+function csrfField()
+{
+    return '<input type="hidden" name="csrf_token" value="'
+        . e(csrfToken()) . '">';
+}
+
+// Chay thao tac trong transaction, bao ket qua roi quay lai trang
+function handlePost(callable $action, $back)
+{
+    global $conn;
+
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+        return;
+    }
+
+    verifyCsrf();
+
+    try {
+
+        $conn->begin_transaction();
+
+        $message = $action(postText('action'));
+
+        if (!is_string($message)) {
+            throw new DomainException('Thao tác không hợp lệ.');
+        }
+
+        $conn->commit();
+
+        shopMessage($message);
+
+    } catch (DomainException $ex) {
+
+        $conn->rollback();
+        shopMessage($ex->getMessage(), true);
+
+    } catch (Throwable $ex) {
+
+        $conn->rollback();
+        error_log($ex->getMessage());
+        shopMessage('Không thể thực hiện thao tác. Vui lòng thử lại.', true);
+    }
+
+    redirect(is_callable($back) ? $back() : $back);
+}
+
+function pageStart($title, $description = '', $actions = '')
+{
+    $pageTitle = $title;
+
+    require_once __DIR__ . '/../../frontend/giao_dien_chung/header.php';
+
+    $message = takeShopMessage();
+
+    echo '<main class="container manage-container"><div class="manage-heading"><div><h1>'
+        . e($title) . '</h1>'
+        . ($description !== '' ? '<p>' . e($description) . '</p>' : '')
+        . '</div>' . $actions . '</div>';
+
+    if ($message) {
+        echo '<div class="alert '
+            . ($message['error'] ? 'alert-error' : 'alert-success') . '">'
+            . e($message['text']) . '</div>';
+    }
+}
+
+function pageEnd()
+{
+    echo '</main>';
+
+    require __DIR__ . '/../../frontend/giao_dien_chung/footer.php';
+}
+
+function getInt($name)
+{
+    $value = filter_input(
+        INPUT_GET,
+        $name,
+        FILTER_VALIDATE_INT,
+        ['options' => ['min_range' => 0]]
+    );
+
+    return $value ? (int) $value : 0;
+}
+
+function getStr($name)
+{
+    $value = $_GET[$name] ?? '';
+
+    return is_string($value) ? trim($value) : '';
+}
+
+function postInt($name)
+{
+    $value = filter_var(
+        postText($name),
+        FILTER_VALIDATE_INT,
+        ['options' => ['min_range' => 0]]
+    );
+
+    return $value === false ? 0 : (int) $value;
+}
+
+function pageNumber()
+{
+    return min(100000, max(1, getInt('page')));
+}
+
+// Lay 20 dong moi trang, tra ve [danh sach, con trang sau]
+function paginate($sql, array $params = [])
+{
+    $params[] = (pageNumber() - 1) * 20;
+
+    $rows = dbAll($sql . ' LIMIT 21 OFFSET ?', $params);
+
+    return [array_slice($rows, 0, 20), count($rows) > 20];
+}
+
+function pager($hasNext)
+{
+    $page = pageNumber();
+
+    if ($page === 1 && !$hasNext) {
+        return '';
+    }
+
+    $link = function ($number, $label) {
+
+        $query = array_merge(
+            array_filter($_GET, 'is_string'),
+            ['page' => $number]
+        );
+
+        return '<a class="btn btn-outline" href="?'
+            . e(http_build_query($query)) . '">' . $label . '</a>';
+    };
+
+    return '<div class="pagination">'
+        . ($page > 1 ? $link($page - 1, 'Trang trước') : '')
+        . '<span>Trang ' . $page . '</span>'
+        . ($hasNext ? $link($page + 1, 'Trang sau') : '')
+        . '</div>';
+}
+
+function stars($rating)
+{
+    $rating = (int) round((float) $rating);
+
+    return '<span class="stars" role="img" aria-label="' . $rating . ' trên 5 sao">'
+        . str_repeat('★', $rating)
+        . '<i>' . str_repeat('★', 5 - $rating) . '</i></span>';
+}
+
+function tag($text, $good)
+{
+    return '<span class="status-tag '
+        . ($good ? 'status-active' : 'status-hidden') . '">'
+        . e($text) . '</span>';
+}
+
+// Bat nhap lai mat khau truoc thao tac nhay cam
+function confirmPassword($user)
+{
+    $hash = dbVal(
+        "SELECT password FROM users WHERE id = ?",
+        [(int) $user['id']]
+    );
+
+    if (!password_verify((string) ($_POST['confirm'] ?? ''), (string) $hash)) {
+        throw new DomainException(
+            'Mật khẩu xác nhận của bạn không đúng.'
+        );
+    }
+}
+
+// ========================================
+// 25. TU NANG CAP CO SO DU LIEU O LAN CHAY DAU TIEN
+// Chi them bang va cot con thieu, khong xoa du lieu.
+// ========================================
+
+function tuNangCap()
+{
+    try {
+        if (dbVal("SELECT value FROM settings WHERE name = 'db_version'") === '2') {
+            return;
+        }
+    } catch (mysqli_sql_exception $ex) {
+        // Chua co bang settings: day la lan chay dau tien
+    }
+
+    require_once __DIR__ . '/../co_so_du_lieu/nangcap.php';
+
+    // Khong cho hai trang nang cap cung luc
+    dbVal("SELECT GET_LOCK('qlbanhang_nangcap', 60)");
+
+    try {
+        nangCapCSDL();
+    } finally {
+        dbVal("SELECT RELEASE_LOCK('qlbanhang_nangcap')");
+    }
+}
+
+tuNangCap();

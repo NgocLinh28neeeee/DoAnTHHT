@@ -1,1507 +1,420 @@
 <?php
 
-require_once __DIR__ . '/../functions.php';
+require_once __DIR__ . '/../../backend/xu_ly_chung/functions.php';
 
-// =============================================
-// 1. KIEM TRA QUYEN QUAN TRI VIEN
-// =============================================
+// ========================================
+// QUAN LY NGUOI DUNG - CHI ADMIN
+// ========================================
 
 $admin = requireRole('admin');
-
 $adminId = (int) $admin['id'];
 
-$pageTitle = 'Quản lý tài khoản';
-
-$error = '';
-$success = getManagerFlash();
-
-// =============================================
-// 2. XU LY CAC THAO TAC CUA ADMIN
-// =============================================
-
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-
-    verifyCsrf();
-
-    $action = postText('action');
-
-    $targetId = filter_var(
-        postText('user_id'),
-        FILTER_VALIDATE_INT,
-        ['options' => ['min_range' => 1]]
-    );
-
-    $note = postText('admin_note');
-
-    $inTransaction = false;
-
-    try {
-
-        // Kiem tra tai khoan
-
-        if (!$targetId || $targetId === $adminId) {
-            throw new DomainException(
-                'Tài khoản không hợp lệ.'
-            );
-        }
-
-        // Kiem tra thao tac
-
-        if (!in_array(
-            $action,
-            ['lock', 'unlock', 'approve', 'reject', 'revoke'],
-            true
-        )) {
-            throw new DomainException(
-                'Thao tác không hợp lệ.'
-            );
-        }
-
-        if (mb_strlen($note) > 500) {
-            throw new DomainException(
-                'Phản hồi không được quá 500 ký tự.'
-            );
-        }
-
-        // Bat dau Transaction
-
-        $conn->begin_transaction();
-
-        $inTransaction = true;
-
-        // Lay va khoa tai khoan can xu ly
-
-        $stmt = $conn->prepare(
-            "SELECT id, role, status
-             FROM users
-             WHERE id = ?
-             FOR UPDATE"
-        );
-
-        $stmt->bind_param('i', $targetId);
-
-        $stmt->execute();
-
-        $target = $stmt->get_result()->fetch_assoc();
-
-        $stmt->close();
-
-        // Bao ve tai khoan Admin
-
-        if (!$target || $target['role'] === 'admin') {
-            throw new DomainException(
-                'Không được thay đổi tài khoản quản trị.'
-            );
-        }
-
-        // =========================================
-        // 2.1. KHOA HOAC MO KHOA TAI KHOAN
-        // =========================================
-
-        if ($action === 'lock' ||
-            $action === 'unlock') {
-
-            $status = $action === 'lock' ? 0 : 1;
-
-            $stmt = $conn->prepare(
-                "UPDATE users
-                 SET status = ?
-                 WHERE id = ?
-                 AND role <> 'admin'"
-            );
-
-            $stmt->bind_param(
-                'ii',
-                $status,
-                $targetId
-            );
-
-            $stmt->execute();
-
-            $stmt->close();
-
-            $resultMessage = $status
-                ? 'Đã mở khóa tài khoản.'
-                : 'Đã khóa tài khoản.';
-
-        // =========================================
-        // 2.2. THU HOI QUYEN NGUOI BAN
-        // =========================================
-
-        } elseif ($action === 'revoke') {
-
-            // Kiem tra tai khoan co phai Seller
-
-            if ($target['role'] !== 'seller') {
-
-                throw new DomainException(
-                    'Tài khoản này không phải người bán.'
-                );
-            }
-
-            // Chuyen quyen Seller ve Customer
-
-            $stmt = $conn->prepare(
-                "UPDATE users
-                 SET role = 'customer'
-                 WHERE id = ?
-                 AND role = 'seller'"
-            );
-
-            $stmt->bind_param('i', $targetId);
-
-            $stmt->execute();
-
-            if ($stmt->affected_rows !== 1) {
-
-                throw new DomainException(
-                    'Không thể thu hồi quyền người bán.'
-                );
-            }
-
-            $stmt->close();
-
-            // An cac san pham cua nguoi ban
-            // Khong xoa du lieu san pham
-            // Khong xoa lich su don hang
-
-            $stmt = $conn->prepare(
-                "UPDATE products
-                 SET status = 0
-                 WHERE seller_id = ?"
-            );
-
-            $stmt->bind_param('i', $targetId);
-
-            $stmt->execute();
-
-            $stmt->close();
-
-            // Noi dung phan hoi thu hoi quyen
-
-            $revokeNote = $note !== ''
-                ? $note
-                : 'Admin đã thu hồi quyền bán hàng.';
-
-            // Cap nhat yeu cau dang ky ban hang
-            // Cho phep khach hang dang ky ban hang lai
-
-            $stmt = $conn->prepare(
-                "UPDATE seller_requests
-
-                 SET status = 'rejected',
-                     admin_note = ?,
-                     reviewed_by = ?,
-                     reviewed_at = NOW()
-
-                 WHERE user_id = ?
-
-                 AND status IN ('approved', 'pending')"
-            );
-
-            $stmt->bind_param(
-                'sii',
-                $revokeNote,
-                $adminId,
-                $targetId
-            );
-
-            $stmt->execute();
-
-            $stmt->close();
-
-            $resultMessage =
-                'Đã thu hồi quyền bán hàng và ẩn sản phẩm. '
-                . 'Tài khoản đã chuyển về Khách hàng.';
-
-        // =========================================
-        // 2.3. XET DUYET YEU CAU BAN HANG
-        // =========================================
-
-        } else {
-
-            // Chi xet duyet tai khoan Customer
-
-            if ($target['role'] !== 'customer') {
-
-                throw new DomainException(
-                    'Tài khoản không còn là Customer.'
-                );
-            }
-
-            // Lay yeu cau dang ky ban hang
-
-            $stmt = $conn->prepare(
-                "SELECT id, status
-                 FROM seller_requests
-                 WHERE user_id = ?
-                 FOR UPDATE"
-            );
-
-            $stmt->bind_param('i', $targetId);
-
-            $stmt->execute();
-
-            $request = $stmt->get_result()
-                            ->fetch_assoc();
-
-            $stmt->close();
-
-            if (!$request ||
-                $request['status'] !== 'pending') {
-
-                throw new DomainException(
-                    'Yêu cầu đã được xử lý hoặc không tồn tại.'
-                );
-            }
-
-            // =====================================
-            // PHE DUYET NGUOI BAN
-            // =====================================
-
-            if ($action === 'approve') {
-
-                if ((int) $target['status'] !== 1) {
-
-                    throw new DomainException(
-                        'Không thể duyệt tài khoản đang bị khóa.'
-                    );
-                }
-
-                // Chuyen Customer thanh Seller
-
-                $stmt = $conn->prepare(
-                    "UPDATE users
-                     SET role = 'seller'
-                     WHERE id = ?
-                     AND role = 'customer'
-                     AND status = 1"
-                );
-
-                $stmt->bind_param(
-                    'i',
-                    $targetId
-                );
-
-                $stmt->execute();
-
-                if ($stmt->affected_rows !== 1) {
-
-                    throw new DomainException(
-                        'Không thể cập nhật quyền Seller.'
-                    );
-                }
-
-                $stmt->close();
-
-                $requestStatus = 'approved';
-
-                $resultMessage =
-                    'Đã phê duyệt người bán thành công.';
-
-            // =====================================
-            // TU CHOI YEU CAU BAN HANG
-            // =====================================
-
-            } else {
-
-                if ($note === '') {
-
-                    throw new DomainException(
-                        'Vui lòng nhập lý do từ chối.'
-                    );
-                }
-
-                $requestStatus = 'rejected';
-
-                $resultMessage =
-                    'Đã từ chối yêu cầu bán hàng.';
-            }
-
-            $requestId = (int) $request['id'];
-
-            // Luu ket qua xet duyet
-
-            $stmt = $conn->prepare(
-                "UPDATE seller_requests
-
-                 SET status = ?,
-                     admin_note = ?,
-                     reviewed_by = ?,
-                     reviewed_at = NOW()
-
-                 WHERE id = ?
-                 AND status = 'pending'"
-            );
-
-            $stmt->bind_param(
-                'ssii',
-                $requestStatus,
-                $note,
-                $adminId,
-                $requestId
-            );
-
-            $stmt->execute();
-
-            if ($stmt->affected_rows !== 1) {
-
-                throw new DomainException(
-                    'Trạng thái yêu cầu đã thay đổi.'
-                );
-            }
-
-            $stmt->close();
-        }
-
-        // Hoan tat Transaction
-
-        $conn->commit();
-
-        $inTransaction = false;
-
-        // Hien thi thong bao
-
-        managerFlash($resultMessage);
-
-        redirect('admin/taikhoan.php');
-
-    // =============================================
-    // XU LY NGOAI LE
-    // =============================================
-
-    } catch (DomainException $ex) {
-
-        if ($inTransaction) {
-            $conn->rollback();
-        }
-
-        $error = $ex->getMessage();
-
-    } catch (Throwable $ex) {
-
-        if ($inTransaction) {
-            $conn->rollback();
-        }
-
-        error_log($ex->getMessage());
-
-        $error = 'Không thể cập nhật tài khoản.';
-    }
-}
-
-// =============================================
-// 3. THONG KE TAI KHOAN
-// =============================================
-
-$stats = $conn->query(
-
-    "SELECT
-
-        COUNT(*) AS total,
-
-        SUM(role = 'customer') AS customers,
-
-        SUM(role = 'seller') AS sellers,
-
-        SUM(status = 0) AS locked
-
-     FROM users"
-
-)->fetch_assoc();
-
-// Dem yeu cau dang cho duyet
-
-$pendingCount = $conn->query(
-
-    "SELECT COUNT(*)
-     FROM seller_requests
-     WHERE status = 'pending'"
-
-)->fetch_row()[0];
-
-// =============================================
-// 4. DANH SACH YEU CAU DANG KY BAN HANG
-// =============================================
-
-$requests = $conn->query(
-
-    "SELECT
-        sr.*,
-        u.fullname,
-        u.email,
-        u.status AS account_status
-
-     FROM seller_requests sr
-
-     JOIN users u
-        ON u.id = sr.user_id
-
-     WHERE sr.status = 'pending'
-
-     ORDER BY sr.id ASC
-
-     LIMIT 50"
-
-)->fetch_all(MYSQLI_ASSOC);
-
-// =============================================
-// 5. TIM KIEM VA LOC TAI KHOAN
-// =============================================
-
-$search = isset($_GET['q']) &&
-          is_string($_GET['q'])
-    ? trim($_GET['q'])
-    : '';
-
-$role = isset($_GET['role']) &&
-        is_string($_GET['role'])
-    ? $_GET['role']
-    : '';
-
-// Kiem tra vai tro hop le
-
-if (!in_array(
-    $role,
-    ['', 'customer', 'seller', 'admin'],
-    true
-)) {
-    $role = '';
-}
-
-$keyword = '%' . $search . '%';
-
-// =============================================
-// 6. PHAN TRANG
-// =============================================
-
-$page = min(
-    100000,
-    max(1, (int) ($_GET['page'] ?? 1))
-);
-
-$offset = ($page - 1) * 20;
-
-// Lay danh sach tai khoan
-
-$stmt = $conn->prepare(
-
-    "SELECT
-        id,
-        fullname,
-        email,
-        role,
-        status,
-        created_at
-
-     FROM users
-
-     WHERE (fullname LIKE ? OR email LIKE ?)
-
-     AND (? = '' OR role = ?)
-
-     ORDER BY id DESC
-
-     LIMIT 21 OFFSET ?"
-);
-
-$stmt->bind_param(
-    'ssssi',
-    $keyword,
-    $keyword,
-    $role,
-    $role,
-    $offset
-);
-
-$stmt->execute();
-
-$users = $stmt->get_result()
-              ->fetch_all(MYSQLI_ASSOC);
-
-$stmt->close();
-
-// Kiem tra con trang tiep theo
-
-$hasNext = count($users) > 20;
-
-if ($hasNext) {
-    array_pop($users);
-}
-
-// Ten hien thi cac vai tro
-
 $roleLabels = [
-
     'customer' => 'Khách hàng',
-
     'seller' => 'Người bán',
-
     'admin' => 'Quản trị viên'
-
 ];
 
-// Goi giao dien Header
+// Khong cho mat Admin cuoi cung
+function guardLastAdmin($target)
+{
+    if ($target['role'] !== 'admin' || !(int) $target['status']) {
+        return;
+    }
 
-require __DIR__ . '/../header.php';
+    $others = dbAll(
+        "SELECT id FROM users WHERE role = 'admin' AND status = 1
+         AND id <> ? FOR UPDATE",
+        [(int) $target['id']]
+    );
 
+    if (!$others) {
+        throw new DomainException(
+            'Đây là quản trị viên cuối cùng, không thể khóa, xóa hoặc hạ quyền.'
+        );
+    }
+}
+
+handlePost(function ($action) use ($admin, $adminId, $roleLabels) {
+
+    $id = postInt('user_id');
+
+    // ---- Tao tai khoan ----
+
+    if ($action === 'create' || $action === 'update') {
+
+        $name = postText('fullname');
+        $email = postText('email');
+        $phone = postText('phone');
+        $address = postText('address');
+
+        if (mb_strlen($name) < 2 || mb_strlen($name) > 150 ||
+            !filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($email) > 150 ||
+            ($phone !== '' && !preg_match('/^\+?[0-9]{9,15}$/', $phone)) ||
+            mb_strlen($address) > 255) {
+
+            throw new DomainException('Họ tên, email, điện thoại hoặc địa chỉ không hợp lệ.');
+        }
+
+        if (dbVal("SELECT id FROM users WHERE email = ? AND id <> ?", [$email, $id])) {
+            throw new DomainException('Email này đã được sử dụng.');
+        }
+    }
+
+    if ($action === 'create') {
+
+        $role = postText('role');
+        $password = (string) ($_POST['password'] ?? '');
+
+        if (!isset($roleLabels[$role])) {
+            throw new DomainException('Vai trò không hợp lệ.');
+        }
+
+        if (mb_strlen($password) < 8 || strlen($password) > 72) {
+            throw new DomainException('Mật khẩu phải từ 8 ký tự đến 72 byte.');
+        }
+
+        confirmPassword($admin);
+
+        dbRun(
+            "INSERT INTO users (fullname, email, password, phone, address, role, status)
+             VALUES (?, ?, ?, ?, ?, ?, 1)",
+            [$name, $email, password_hash($password, PASSWORD_DEFAULT), $phone, $address, $role]
+        );
+
+        $id = (int) $GLOBALS['conn']->insert_id;
+
+        if ($role === 'seller') {
+            shopOf($id);
+        }
+
+        audit('user_create', 'user#' . $id, "$email, vai trò $role");
+
+        return 'Đã tạo tài khoản.';
+    }
+
+    $target = dbRow(
+        "SELECT * FROM users WHERE id = ? AND deleted_at IS NULL FOR UPDATE", [$id]
+    );
+
+    if (!$target) {
+        throw new DomainException('Tài khoản không tồn tại.');
+    }
+
+    if ($action === 'update') {
+
+        dbRun(
+            "UPDATE users SET fullname = ?, email = ?, phone = ?, address = ? WHERE id = ?",
+            [$name, $email, $phone, $address, $id]
+        );
+
+        audit('user_update', 'user#' . $id, $target['email'] . ' → ' . $email);
+
+        return 'Đã cập nhật tài khoản.';
+    }
+
+    // ---- Cap lien ket dat lai mat khau ----
+
+    if ($action === 'reset_link') {
+
+        if (!(int) $target['status']) {
+            throw new DomainException('Hãy mở khóa tài khoản trước.');
+        }
+
+        confirmPassword($admin);
+
+        $token = bin2hex(random_bytes(32));
+
+        dbRun(
+            "UPDATE password_resets SET status = 'cancelled', token_hash = NULL
+             WHERE user_id = ? AND status IN ('requested', 'issued')", [$id]
+        );
+
+        dbRun(
+            "INSERT INTO password_resets (user_id, token_hash, expires_at, status)
+             VALUES (?, ?, ?, 'issued')",
+            [$id, hash('sha256', $token), time() + 1800]
+        );
+
+        audit('user_reset_link', 'user#' . $id, $target['email']);
+
+        return 'Gửi liên kết này cho đúng chủ tài khoản (dùng một lần, hết hạn sau 30 phút): '
+            . (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off' ? 'https://' : 'http://')
+            . ($_SERVER['HTTP_HOST'] ?? 'localhost')
+            . url('frontend/dang_nhap/quenmatkhau.php?token=' . $token);
+    }
+
+    // ---- Cac thao tac duoi day khong duoc lam voi chinh minh ----
+
+    if ($id === $adminId) {
+        throw new DomainException('Bạn không thể tự khóa, xóa hoặc đổi quyền của mình.');
+    }
+
+    if ($action === 'lock' || $action === 'unlock') {
+
+        if ($action === 'lock') {
+            guardLastAdmin($target);
+        }
+
+        dbRun("UPDATE users SET status = ? WHERE id = ?", [$action === 'lock' ? 0 : 1, $id]);
+
+        audit('user_' . $action, 'user#' . $id, $target['email']);
+
+        return $action === 'lock' ? 'Đã khóa tài khoản.' : 'Đã mở khóa tài khoản.';
+    }
+
+    if ($action === 'role') {
+
+        $role = postText('role');
+
+        if (!isset($roleLabels[$role]) || $role === $target['role']) {
+            throw new DomainException('Hãy chọn một vai trò khác vai trò hiện tại.');
+        }
+
+        confirmPassword($admin);
+        guardLastAdmin($target);
+
+        if ($target['role'] === 'seller') {
+
+            // Giu lich su, chi an san pham khoi trang ban hang
+            dbRun("UPDATE products SET status = 0 WHERE seller_id = ?", [$id]);
+            dbRun(
+                "UPDATE seller_requests SET status = 'rejected', reviewed_by = ?,
+                    reviewed_at = NOW(), admin_note = 'Đã thu hồi quyền bán hàng.'
+                 WHERE user_id = ?",
+                [$adminId, $id]
+            );
+        }
+
+        dbRun("UPDATE users SET role = ? WHERE id = ?", [$role, $id]);
+
+        if ($role === 'seller') {
+            shopOf($id);
+            dbRun(
+                "UPDATE seller_requests SET status = 'approved', reviewed_by = ?,
+                    reviewed_at = NOW() WHERE user_id = ?",
+                [$adminId, $id]
+            );
+        }
+
+        audit('user_role', 'user#' . $id,
+            $target['email'] . ': ' . $target['role'] . ' → ' . $role);
+
+        return 'Đã chuyển vai trò thành ' . $roleLabels[$role] . '.';
+    }
+
+    if ($action === 'delete') {
+
+        confirmPassword($admin);
+        guardLastAdmin($target);
+
+        if (dbVal(
+            "SELECT 1 FROM orders WHERE user_id = ?
+             AND status NOT IN ('completed', 'cancelled') LIMIT 1", [$id]
+        ) || dbVal(
+            "SELECT 1 FROM order_fulfilments WHERE seller_id = ?
+             AND status NOT IN ('completed', 'cancelled') LIMIT 1", [$id]
+        )) {
+            throw new DomainException('Tài khoản còn đơn hàng chưa hoàn tất nên chưa thể xóa.');
+        }
+
+        // Xoa thong tin ca nhan, giu lai don hang va giao dich de doi soat
+        dbRun("UPDATE products SET status = 0 WHERE seller_id = ?", [$id]);
+
+        foreach (['cart_items', 'favorites', 'addresses', 'voucher_saves', 'password_resets'] as $table) {
+            dbRun("DELETE FROM $table WHERE user_id = ?", [$id]);
+        }
+
+        dbRun(
+            "UPDATE users SET fullname = 'Tài khoản đã xóa', email = ?, password = ?,
+                phone = NULL, address = NULL, status = 0, deleted_at = NOW()
+             WHERE id = ?",
+            ['deleted_' . $id . '@deleted.invalid',
+                password_hash(bin2hex(random_bytes(16)), PASSWORD_DEFAULT), $id]
+        );
+
+        audit('user_delete', 'user#' . $id, $target['email'] . ', vai trò ' . $target['role']);
+
+        return 'Đã xóa tài khoản. Đơn hàng và giao dịch cũ vẫn được giữ.';
+    }
+
+    return null;
+
+}, function () {
+    return 'frontend/admin/taikhoan.php' . (postInt('user_id') && postText('action') !== 'delete'
+        ? '?id=' . postInt('user_id') : '');
+});
+
+// ---- Chi tiet ----
+
+$detail = null;
+
+if (getInt('id') > 0) {
+
+    $detail = dbRow(
+        "SELECT id, fullname, email, phone, address, role, status, created_at
+         FROM users WHERE id = ? AND deleted_at IS NULL", [getInt('id')]
+    );
+
+    if (!$detail) {
+        abortPage(404, 'Không tìm thấy tài khoản.');
+    }
+
+    $history = dbRow(
+        "SELECT COUNT(*) AS orders,
+                COALESCE(SUM(IF(status = 'completed', total, 0)), 0) AS spent
+         FROM orders WHERE user_id = ?", [(int) $detail['id']]
+    );
+}
+
+$form = $detail ?? ['id' => 0, 'fullname' => '', 'email' => '', 'phone' => '', 'address' => ''];
+$role = isset($roleLabels[getStr('role')]) ? getStr('role') : '';
+$keyword = '%' . getStr('q') . '%';
+
+[$users, $hasNext] = paginate(
+    "SELECT id, fullname, email, role, status, created_at FROM users
+     WHERE deleted_at IS NULL AND (fullname LIKE ? OR email LIKE ?)
+     AND (? = '' OR role = ?) ORDER BY id DESC",
+    [$keyword, $keyword, $role, $role]
+);
+
+$resets = dbAll(
+    "SELECT r.user_id, r.created_at, u.fullname, u.email FROM password_resets r
+     JOIN users u ON u.id = r.user_id WHERE r.status = 'requested' ORDER BY r.id"
+);
+
+$creating = getStr('new') === '1';
+
+pageStart('Người dùng', 'Tạo, chỉnh sửa, khóa, xóa và phân quyền tài khoản.',
+    '<a class="btn btn-primary" href="?new=1">Tạo tài khoản</a>');
 ?>
 
-<!-- =============================================
-     7. CSS BO SUNG
-============================================= -->
-
-<style>
-
-    .account-actions {
-
-        display: flex;
-
-        flex-wrap: wrap;
-
-        align-items: center;
-
-        gap: 8px;
-    }
-
-    .account-actions form {
-
-        margin: 0;
-    }
-
-    .btn-revoke {
-
-        display: inline-flex;
-
-        align-items: center;
-
-        justify-content: center;
-
-        gap: 6px;
-
-        padding: 9px 12px;
-
-        border: none;
-
-        border-radius: 8px;
-
-        background: #fff0d7;
-
-        color: #925b13;
-
-        font-size: 13px;
-
-        font-weight: 600;
-
-        white-space: nowrap;
-
-        cursor: pointer;
-
-        transition: 0.2s;
-    }
-
-    .btn-revoke:hover {
-
-        background: #f8dba7;
-
-        color: #78480e;
-    }
-
-</style>
-
-<!-- =============================================
-     8. GIAO DIEN QUAN LY TAI KHOAN
-============================================= -->
-
-<main class="container manage-container">
-
-    <div class="manage-layout">
-
-        <!-- =====================================
-             8.1. MENU QUAN TRI
-        ===================================== -->
-
-        <aside class="manage-sidebar">
-
-            <div class="manage-brand">
-
-                <i class="fa-solid fa-shield-halved"></i>
-
-                <div>
-
-                    <strong>
-                        Admin Center
-                    </strong>
-
-                    <small>
-                        Quản trị hệ thống
-                    </small>
-
-                </div>
-
-            </div>
-
-            <!-- TONG QUAN -->
-
-            <a href="<?= url('admin/index.php') ?>">
-
-                <i class="fa-solid fa-gauge-high"></i>
-
-                Tổng quan
-
-            </a>
-
-            <!-- SAN PHAM -->
-
-            <a href="<?= url('quanlysanpham.php') ?>">
-
-                <i class="fa-solid fa-box"></i>
-
-                Sản phẩm
-
-            </a>
-
-            <!-- DANH MUC -->
-
-            <a href="<?= url('admin/danhmuc.php') ?>">
-
-                <i class="fa-solid fa-layer-group"></i>
-
-                Danh mục
-
-            </a>
-
-            <!-- DON HANG -->
-
-            <a href="<?= url('donhang.php') ?>">
-
-                <i class="fa-solid fa-bag-shopping"></i>
-
-                Đơn hàng
-
-            </a>
-
-            <!-- TAI KHOAN -->
-
-            <a class="active"
-
-               href="<?= url('admin/taikhoan.php') ?>">
-
-                <i class="fa-solid fa-users"></i>
-
-                Tài khoản
-
-            </a>
-
-            <!-- DUYET NGUOI BAN -->
-
-            <a href="#seller-requests">
-
-                <i class="fa-solid fa-store"></i>
-
-                Duyệt người bán
-
-            </a>
-
-            <!-- VOUCHER -->
-
-            <a href="<?= url('admin/voucher.php') ?>">
-
-                <i class="fa-solid fa-ticket"></i>
-
-                Voucher
-
-            </a>
-
-            <!-- THANH TOAN -->
-
-            <a href="<?= url('admin/thanhtoan.php') ?>">
-
-                <i class="fa-solid fa-wallet"></i>
-
-                Thanh toán
-
-            </a>
-
-            <!-- THONG KE -->
-
-            <a href="<?= url('admin/thongke.php') ?>">
-
-                <i class="fa-solid fa-chart-line"></i>
-
-                Thống kê
-
-            </a>
-
-            <!-- QUAY LAI WEBSITE -->
-
-            <a href="<?= url('index.php') ?>">
-
-                <i class="fa-solid fa-arrow-left"></i>
-
-                Về cửa hàng
-
-            </a>
-
-        </aside>
-
-        <!-- =====================================
-             8.2. NOI DUNG CHINH
-        ===================================== -->
-
-        <div class="manage-content">
-
-            <!-- TIEU DE -->
-
-            <div class="manage-heading">
-
-                <div>
-
-                    <span class="eyebrow">
-
-                        USER MANAGEMENT
-
-                    </span>
-
-                    <h1>
-
-                        Quản lý tài khoản
-
-                    </h1>
-
-                    <p>
-
-                        Quản lý người dùng, xét duyệt
-                        và thu hồi quyền bán hàng.
-
-                    </p>
-
-                </div>
-
-            </div>
-
-            <!-- =================================
-                 8.3. THE THONG KE
-            ================================= -->
-
-            <div class="manage-stats">
-
-                <!-- TONG TAI KHOAN -->
-
-                <div>
-
-                    <i class="fa-solid fa-users"></i>
-
-                    <span>
-
-                        Tổng tài khoản
-
-                    </span>
-
-                    <strong>
-
-                        <?= (int) $stats['total'] ?>
-
-                    </strong>
-
-                </div>
-
-                <!-- KHACH HANG -->
-
-                <div>
-
-                    <i class="fa-solid fa-user"></i>
-
-                    <span>
-
-                        Khách hàng
-
-                    </span>
-
-                    <strong>
-
-                        <?= (int) $stats['customers'] ?>
-
-                    </strong>
-
-                </div>
-
-                <!-- NGUOI BAN -->
-
-                <div>
-
-                    <i class="fa-solid fa-store"></i>
-
-                    <span>
-
-                        Người bán
-
-                    </span>
-
-                    <strong>
-
-                        <?= (int) $stats['sellers'] ?>
-
-                    </strong>
-
-                </div>
-
-                <!-- TAI KHOAN BI KHOA -->
-
-                <div>
-
-                    <i class="fa-solid fa-user-lock"></i>
-
-                    <span>
-
-                        Đã khóa
-
-                    </span>
-
-                    <strong>
-
-                        <?= (int) $stats['locked'] ?>
-
-                    </strong>
-
-                </div>
-
-                <!-- CHO XET DUYET -->
-
-                <div>
-
-                    <i class="fa-regular fa-clock"></i>
-
-                    <span>
-
-                        Chờ xét duyệt
-
-                    </span>
-
-                    <strong>
-
-                        <?= (int) $pendingCount ?>
-
-                    </strong>
-
-                </div>
-
-            </div>
-
-            <!-- =================================
-                 8.4. HIEN THI THONG BAO
-            ================================= -->
-
-            <?php if ($success): ?>
-
-                <div class="alert alert-success">
-
-                    <i class="fa-solid fa-circle-check"></i>
-
-                    <?= e($success) ?>
-
-                </div>
-
-            <?php endif; ?>
-
-            <?php if ($error): ?>
-
-                <div class="alert alert-error">
-
-                    <i class="fa-solid fa-circle-exclamation"></i>
-
-                    <?= e($error) ?>
-
-                </div>
-
-            <?php endif; ?>
-
-            <!-- =================================
-                 8.5. XET DUYET NGUOI BAN
-            ================================= -->
-
-            <section class="manage-panel"
-
-                     id="seller-requests">
-
-                <h2>
-
-                    Yêu cầu đăng ký bán hàng
-
-                    (<?= (int) $pendingCount ?>)
-
-                </h2>
-
-                <?php if (!$requests): ?>
-
-                    <div class="empty-state">
-
-                        <i class="fa-solid fa-circle-check"></i>
-
-                        <p>
-
-                            Không có yêu cầu chờ xét duyệt.
-
-                        </p>
-
-                    </div>
-
+<?php foreach ($resets as $r): ?>
+    <div class="alert alert-error">
+        <?= e($r['fullname']) ?> (<?= e($r['email']) ?>) xin đặt lại mật khẩu lúc <?= e($r['created_at']) ?>.
+        <a href="?id=<?= (int) $r['user_id'] ?>"><strong>Xử lý</strong></a>
+    </div>
+<?php endforeach; ?>
+
+<?php if ($detail || $creating): ?>
+
+    <section class="manage-panel">
+
+        <h2><?= $detail ? e($detail['fullname']) : 'Tạo tài khoản mới' ?></h2>
+
+        <?php if ($detail): ?>
+            <p>
+                <?= tag($roleLabels[$detail['role']], true) ?>
+                <?= tag($detail['status'] ? 'Hoạt động' : 'Đã khóa', $detail['status']) ?>
+                Tham gia <?= e($detail['created_at']) ?>,
+                <?= (int) $history['orders'] ?> đơn hàng,
+                đã mua <?= money($history['spent']) ?>
+                <?php if ($detail['role'] === 'seller'): ?>
+                    – <a href="<?= url('frontend/admin/nguoiban.php?id=' . $detail['id']) ?>"><strong>Xem cửa hàng</strong></a>
                 <?php endif; ?>
-
-                <!-- DANH SACH YEU CAU -->
-
-                <?php foreach ($requests as $r): ?>
-
-                    <article class="seller-review-card">
-
-                        <!-- TEN CUA HANG -->
-
-                        <h3>
-
-                            <?= e($r['shop_name']) ?>
-
-                        </h3>
-
-                        <!-- HO TEN -->
-
-                        <p>
-
-                            <strong>Người đăng ký:</strong>
-
-                            <?= e($r['fullname']) ?>
-
-                        </p>
-
-                        <!-- EMAIL -->
-
-                        <p>
-
-                            <strong>Email:</strong>
-
-                            <?= e($r['email']) ?>
-
-                        </p>
-
-                        <!-- MO TA CUA HANG -->
-
-                        <p>
-
-                            <strong>Mô tả cửa hàng:</strong>
-
-                            <br>
-
-                            <?= nl2br(
-                                e($r['shop_description'])
-                            ) ?>
-
-                        </p>
-
-                        <!-- NGAY GUI -->
-
-                        <small>
-
-                            Ngày gửi:
-
-                            <?= e($r['created_at']) ?>
-
-                        </small>
-
-                        <!-- FORM XET DUYET -->
-
-                        <form method="POST">
-
-                            <!-- CSRF TOKEN -->
-
-                            <input type="hidden"
-
-                                   name="csrf_token"
-
-                                   value="<?= e(csrfToken()) ?>">
-
-                            <!-- MA NGUOI DUNG -->
-
-                            <input type="hidden"
-
-                                   name="user_id"
-
-                                   value="<?= (int) $r['user_id'] ?>">
-
-                            <!-- PHAN HOI -->
-
-                            <div class="form-group">
-
-                                <label>
-
-                                    Phản hồi xét duyệt
-
-                                </label>
-
-                                <textarea
-
-                                    name="admin_note"
-
-                                    rows="2"
-
-                                    maxlength="500"
-
-                                    placeholder="Nhập lý do nếu từ chối..."></textarea>
-
-                            </div>
-
-                            <!-- NUT PHE DUYET -->
-
-                            <button
-
-                                type="submit"
-
-                                name="action"
-
-                                value="approve"
-
-                                class="btn btn-primary"
-
-                                <?= (int) $r['account_status'] !== 1
-                                    ? 'disabled'
-                                    : '' ?>
-
-                                onclick="return confirm(
-                                    'Cấp quyền người bán cho tài khoản này?'
-                                )">
-
-                                <i class="fa-solid fa-check"></i>
-
-                                Phê duyệt
-
-                            </button>
-
-                            <!-- NUT TU CHOI -->
-
-                            <button
-
-                                type="submit"
-
-                                name="action"
-
-                                value="reject"
-
-                                class="btn btn-danger-outline">
-
-                                <i class="fa-solid fa-xmark"></i>
-
-                                Từ chối
-
-                            </button>
-
-                        </form>
-
-                    </article>
-
-                <?php endforeach; ?>
-
-            </section>
-
-            <!-- =================================
-                 8.6. DANH SACH TAI KHOAN
-            ================================= -->
-
-            <section class="manage-panel">
-
-                <h2>
-
-                    Danh sách tài khoản
-
-                </h2>
-
-                <!-- FORM TIM KIEM -->
-
-                <form method="GET"
-
-                      class="order-filter">
-
-                    <!-- TIM KIEM HO TEN EMAIL -->
-
-                    <input type="search"
-
-                           name="q"
-
-                           value="<?= e($search) ?>"
-
-                           placeholder="Tìm họ tên hoặc email...">
-
-                    <!-- LOC THEO VAI TRO -->
-
-                    <select name="role">
-
-                        <option value="">
-
-                            Tất cả vai trò
-
-                        </option>
-
-                        <?php foreach (
-                            $roleLabels as $key => $label
-                        ): ?>
-
-                            <option
-
-                                value="<?= e($key) ?>"
-
-                                <?= $role === $key
-                                    ? 'selected'
-                                    : '' ?>>
-
-                                <?= e($label) ?>
-
-                            </option>
-
-                        <?php endforeach; ?>
-
-                    </select>
-
-                    <!-- NUT TIM KIEM -->
-
-                    <button
-
-                        type="submit"
-
-                        class="btn btn-primary">
-
-                        <i class="fa-solid fa-magnifying-glass"></i>
-
-                        Tìm kiếm
-
-                    </button>
-
-                </form>
-
-                <!-- =================================
-                     BANG DANH SACH TAI KHOAN
-                ================================= -->
-
-                <div class="table-wrap">
-
-                    <table class="manage-table">
-
-                        <thead>
-
-                            <tr>
-
-                                <th>ID</th>
-
-                                <th>Họ tên</th>
-
-                                <th>Email</th>
-
-                                <th>Vai trò</th>
-
-                                <th>Trạng thái</th>
-
-                                <th>Thao tác</th>
-
-                            </tr>
-
-                        </thead>
-
-                        <tbody>
-
-                        <?php foreach ($users as $u): ?>
-
-                            <tr>
-
-                                <!-- ID -->
-
-                                <td>
-
-                                    <?= (int) $u['id'] ?>
-
-                                </td>
-
-                                <!-- HO TEN -->
-
-                                <td>
-
-                                    <strong>
-
-                                        <?= e($u['fullname']) ?>
-
-                                    </strong>
-
-                                </td>
-
-                                <!-- EMAIL -->
-
-                                <td>
-
-                                    <?= e($u['email']) ?>
-
-                                </td>
-
-                                <!-- VAI TRO -->
-
-                                <td>
-
-                                    <?= e(
-                                        $roleLabels[$u['role']]
-                                        ?? $u['role']
-                                    ) ?>
-
-                                </td>
-
-                                <!-- TRANG THAI -->
-
-                                <td>
-
-                                    <span
-
-                                        class="status-tag
-                                            <?= $u['status']
-                                                ? 'status-active'
-                                                : 'status-hidden' ?>">
-
-                                        <?= $u['status']
-                                            ? 'Hoạt động'
-                                            : 'Đã khóa' ?>
-
-                                    </span>
-
-                                </td>
-
-                                <!-- CAC THAO TAC -->
-
-                                <td>
-
-                                    <?php if (
-                                        $u['role'] !== 'admin'
-                                    ): ?>
-
-                                        <div class="account-actions">
-
-                                            <!-- =====================
-                                                 KHOA / MO KHOA
-                                            ====================== -->
-
-                                            <form method="POST"
-
-                                                  onsubmit="return confirm(
-                                                      'Bạn có chắc muốn thay đổi trạng thái tài khoản này?'
-                                                  )">
-
-                                                <input
-
-                                                    type="hidden"
-
-                                                    name="csrf_token"
-
-                                                    value="<?= e(csrfToken()) ?>">
-
-                                                <input
-
-                                                    type="hidden"
-
-                                                    name="user_id"
-
-                                                    value="<?= (int) $u['id'] ?>">
-
-                                                <button
-
-                                                    class="action-hide"
-
-                                                    type="submit"
-
-                                                    name="action"
-
-                                                    value="<?= $u['status']
-                                                        ? 'lock'
-                                                        : 'unlock' ?>">
-
-                                                    <i class="fa-solid
-                                                        <?= $u['status']
-                                                            ? 'fa-lock'
-                                                            : 'fa-lock-open' ?>">
-                                                    </i>
-
-                                                    <?= $u['status']
-                                                        ? 'Khóa'
-                                                        : 'Mở khóa' ?>
-
-                                                </button>
-
-                                            </form>
-
-                                            <!-- =====================
-                                                 THU HOI QUYEN SELLER
-                                            ====================== -->
-
-                                            <?php if (
-                                                $u['role'] === 'seller'
-                                            ): ?>
-
-                                                <form method="POST"
-
-                                                      onsubmit="return confirm(
-                                                          'Bạn có chắc muốn thu hồi quyền bán hàng và ẩn toàn bộ sản phẩm của tài khoản này?'
-                                                      )">
-
-                                                    <!-- CSRF TOKEN -->
-
-                                                    <input
-
-                                                        type="hidden"
-
-                                                        name="csrf_token"
-
-                                                        value="<?= e(csrfToken()) ?>">
-
-                                                    <!-- ID TAI KHOAN -->
-
-                                                    <input
-
-                                                        type="hidden"
-
-                                                        name="user_id"
-
-                                                        value="<?= (int) $u['id'] ?>">
-
-                                                    <!-- NUT THU HOI -->
-
-                                                    <button
-
-                                                        type="submit"
-
-                                                        name="action"
-
-                                                        value="revoke"
-
-                                                        class="btn-revoke">
-
-                                                        <i class="fa-solid fa-user-minus"></i>
-
-                                                        Thu hồi quyền bán
-
-                                                    </button>
-
-                                                </form>
-
-                                            <?php endif; ?>
-
-                                        </div>
-
-                                    <?php else: ?>
-
-                                        <!-- BAO VE ADMIN -->
-
-                                        <small>
-
-                                            <i class="fa-solid fa-shield-halved"></i>
-
-                                            Được bảo vệ
-
-                                        </small>
-
-                                    <?php endif; ?>
-
-                                </td>
-
-                            </tr>
-
-                        <?php endforeach; ?>
-
-                        <!-- KHONG CO KET QUA -->
-
-                        <?php if (!$users): ?>
-
-                            <tr>
-
-                                <td colspan="6"
-
-                                    style="text-align:center;padding:25px;">
-
-                                    Không tìm thấy tài khoản.
-
-                                </td>
-
-                            </tr>
-
+            </p>
+        <?php endif; ?>
+
+        <form method="POST">
+            <?= csrfField() ?>
+            <input type="hidden" name="user_id" value="<?= (int) $form['id'] ?>">
+            <div class="manage-form-grid">
+                <div class="form-group"><label for="fullname">Họ tên</label>
+                    <input name="fullname" id="fullname" maxlength="150" value="<?= e($form['fullname']) ?>" required></div>
+                <div class="form-group"><label for="email">Email</label>
+                    <input type="email" name="email" id="email" maxlength="150" value="<?= e($form['email']) ?>" required></div>
+                <div class="form-group"><label for="phone">Điện thoại</label>
+                    <input type="tel" name="phone" id="phone" value="<?= e($form['phone']) ?>"></div>
+                <div class="form-group"><label for="address">Địa chỉ</label>
+                    <input name="address" id="address" maxlength="255" value="<?= e($form['address']) ?>"></div>
+                <?php if (!$detail): ?>
+                    <div class="form-group"><label for="role">Vai trò</label>
+                        <select name="role" id="role">
+                            <?php foreach ($roleLabels as $k => $label): ?>
+                                <option value="<?= $k ?>"><?= $label ?></option>
+                            <?php endforeach; ?>
+                        </select></div>
+                    <div class="form-group"><label for="password">Mật khẩu ban đầu</label>
+                        <input type="password" name="password" id="password" minlength="8" autocomplete="new-password" required></div>
+                    <div class="form-group"><label for="confirm">Mật khẩu của bạn (để xác nhận)</label>
+                        <input type="password" name="confirm" id="confirm" autocomplete="current-password" required></div>
+                <?php endif; ?>
+            </div>
+            <button class="btn btn-primary" name="action" value="<?= $detail ? 'update' : 'create' ?>">
+                <?= $detail ? 'Lưu thông tin' : 'Tạo tài khoản' ?></button>
+        </form>
+
+        <?php if ($detail): ?>
+
+            <h2 class="panel-gap">Quyền và bảo mật</h2>
+
+            <form method="POST">
+                <?= csrfField() ?>
+                <input type="hidden" name="user_id" value="<?= (int) $detail['id'] ?>">
+                <div class="manage-form-grid">
+                    <div class="form-group"><label for="newrole">Vai trò mới</label>
+                        <select name="role" id="newrole">
+                            <?php foreach ($roleLabels as $k => $label): ?>
+                                <option value="<?= $k ?>" <?= $detail['role'] === $k ? 'selected' : '' ?>><?= $label ?></option>
+                            <?php endforeach; ?>
+                        </select></div>
+                    <div class="form-group"><label for="confirm">Mật khẩu của bạn (để xác nhận)</label>
+                        <input type="password" name="confirm" id="confirm" autocomplete="current-password" required></div>
+                </div>
+                <button class="btn btn-primary" name="action" value="role">Đổi vai trò</button>
+                <button class="btn btn-outline" name="action" value="reset_link">Cấp liên kết đặt lại mật khẩu</button>
+                <button class="btn btn-danger-outline" name="action" value="delete"
+                        onclick="return confirm('Xóa tài khoản này? Thông tin cá nhân sẽ bị xóa.')">Xóa tài khoản</button>
+            </form>
+
+        <?php endif; ?>
+
+    </section>
+
+<?php endif; ?>
+
+<section class="manage-panel">
+
+    <form method="GET" class="order-filter">
+        <input type="search" name="q" value="<?= e(getStr('q')) ?>" placeholder="Tìm họ tên hoặc email" aria-label="Tìm tài khoản">
+        <select name="role" aria-label="Vai trò">
+            <option value="">Tất cả vai trò</option>
+            <?php foreach ($roleLabels as $k => $label): ?>
+                <option value="<?= $k ?>" <?= $role === $k ? 'selected' : '' ?>><?= $label ?></option>
+            <?php endforeach; ?>
+        </select>
+        <button class="btn btn-primary">Tìm kiếm</button>
+    </form>
+
+    <div class="table-wrap">
+        <table class="manage-table">
+            <thead><tr><th>Họ tên</th><th>Email</th><th>Vai trò</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>
+            <tbody>
+            <?php foreach ($users as $u): ?>
+                <tr>
+                    <td><strong><?= e($u['fullname']) ?></strong></td>
+                    <td><?= e($u['email']) ?></td>
+                    <td><?= e($roleLabels[$u['role']] ?? $u['role']) ?></td>
+                    <td><?= tag($u['status'] ? 'Hoạt động' : 'Đã khóa', $u['status']) ?></td>
+                    <td><form method="POST" class="table-actions">
+                        <?= csrfField() ?>
+                        <input type="hidden" name="user_id" value="<?= (int) $u['id'] ?>">
+                        <a class="action-edit" href="?id=<?= (int) $u['id'] ?>">Chi tiết</a>
+                        <?php if ((int) $u['id'] !== $adminId): ?>
+                            <button class="action-hide" name="action" value="<?= $u['status'] ? 'lock' : 'unlock' ?>"
+                                    onclick="return confirm('Thay đổi trạng thái tài khoản này?')">
+                                <?= $u['status'] ? 'Khóa' : 'Mở khóa' ?></button>
                         <?php endif; ?>
-
-                        </tbody>
-
-                    </table>
-
-                </div>
-
-                <!-- =================================
-                     8.7. PHAN TRANG
-                ================================= -->
-
-                <div class="pagination">
-
-                    <!-- TRANG TRUOC -->
-
-                    <?php if ($page > 1): ?>
-
-                        <a class="btn btn-outline"
-
-                           href="?<?= e(http_build_query([
-
-                               'q' => $search,
-
-                               'role' => $role,
-
-                               'page' => $page - 1
-
-                           ])) ?>">
-
-                            <i class="fa-solid fa-chevron-left"></i>
-
-                            Trang trước
-
-                        </a>
-
-                    <?php endif; ?>
-
-                    <!-- TRANG HIEN TAI -->
-
-                    <span>
-
-                        Trang <?= $page ?>
-
-                    </span>
-
-                    <!-- TRANG TIEP THEO -->
-
-                    <?php if ($hasNext): ?>
-
-                        <a class="btn btn-outline"
-
-                           href="?<?= e(http_build_query([
-
-                               'q' => $search,
-
-                               'role' => $role,
-
-                               'page' => $page + 1
-
-                           ])) ?>">
-
-                            Trang sau
-
-                            <i class="fa-solid fa-chevron-right"></i>
-
-                        </a>
-
-                    <?php endif; ?>
-
-                </div>
-
-            </section>
-
-        </div>
-
+                    </form></td>
+                </tr>
+            <?php endforeach; ?>
+            <?php if (!$users): ?><tr><td colspan="5">Không tìm thấy tài khoản.</td></tr><?php endif; ?>
+            </tbody>
+        </table>
     </div>
 
-</main>
+    <?= pager($hasNext) ?>
 
-<!-- GOI FOOTER -->
+</section>
 
-<?php require __DIR__ . '/../footer.php'; ?>
+<?php pageEnd(); ?>

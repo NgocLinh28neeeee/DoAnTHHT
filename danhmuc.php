@@ -1,465 +1,167 @@
-
 <?php
 
-require_once __DIR__ . '/../functions.php';
+require_once __DIR__ . '/../../backend/xu_ly_chung/functions.php';
 
-// Chi Admin duoc quan ly danh muc
-$admin = requireRole('admin');
+requireRole('admin');
 
-$pageTitle = 'Quản lý danh mục';
+handlePost(function ($action) {
 
-$error = '';
-$success = getManagerFlash();
+    $id = postInt('id');
 
-$edit = [
-    'id' => 0,
-    'name' => '',
-    'slug' => '',
-    'status' => 1
-];
+    $category = $id > 0
+        ? dbRow("SELECT * FROM categories WHERE id = ? FOR UPDATE", [$id])
+        : null;
 
-// ================================
-// 1. XU LY THEM, SUA, AN DANH MUC
-// ================================
-
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-
-    verifyCsrf();
-
-    $action = postText('action');
-    $id = (int) postText('id');
-
-    try {
-
-        // Them hoac sua
-        if ($action === 'save') {
-
-            $name = postText('name');
-            $slug = strtolower(postText('slug'));
-            $status = postText('status') === '1' ? 1 : 0;
-
-            if ($name === '' ||
-                mb_strlen($name) > 150) {
-
-                throw new DomainException(
-                    'Tên danh mục không hợp lệ.'
-                );
-            }
-
-            if (strlen($slug) > 150 ||
-                !preg_match(
-                    '/^[a-z0-9]+(?:-[a-z0-9]+)*$/',
-                    $slug
-                )) {
-
-                throw new DomainException(
-                    'Slug chỉ được chứa chữ thường không dấu, số và dấu gạch ngang.'
-                );
-            }
-
-            if ($id > 0) {
-
-                $stmt = $conn->prepare(
-                    "UPDATE categories
-                     SET name = ?, slug = ?, status = ?
-                     WHERE id = ?"
-                );
-
-                $stmt->bind_param(
-                    'ssii',
-                    $name,
-                    $slug,
-                    $status,
-                    $id
-                );
-
-            } else {
-
-                $stmt = $conn->prepare(
-                    "INSERT INTO categories
-                     (name, slug, status)
-                     VALUES (?, ?, ?)"
-                );
-
-                $stmt->bind_param(
-                    'ssi',
-                    $name,
-                    $slug,
-                    $status
-                );
-            }
-
-            $stmt->execute();
-            $stmt->close();
-
-            managerFlash('Lưu danh mục thành công.');
-
-            redirect('admin/danhmuc.php');
-        }
-
-        // An hoac khoi phuc danh muc
-        if ($action === 'toggle' && $id > 0) {
-
-            $stmt = $conn->prepare(
-                "UPDATE categories
-                 SET status = 1 - status
-                 WHERE id = ?"
-            );
-
-            $stmt->bind_param('i', $id);
-
-            $stmt->execute();
-            $stmt->close();
-
-            managerFlash(
-                'Đã cập nhật trạng thái danh mục.'
-            );
-
-            redirect('admin/danhmuc.php');
-        }
-
-    } catch (DomainException $ex) {
-
-        $error = $ex->getMessage();
-
-    } catch (mysqli_sql_exception $ex) {
-
-        if ($ex->getCode() === 1062) {
-
-            $error = 'Slug danh mục đã tồn tại.';
-
-        } else {
-
-            error_log($ex->getMessage());
-
-            $error = 'Không thể lưu danh mục.';
-        }
-    }
-}
-
-// ================================
-// 2. LAY DANH MUC CAN CHINH SUA
-// ================================
-
-$editId = (int) ($_GET['edit'] ?? 0);
-
-if ($editId > 0) {
-
-    $stmt = $conn->prepare(
-        "SELECT * FROM categories WHERE id = ?"
-    );
-
-    $stmt->bind_param('i', $editId);
-    $stmt->execute();
-
-    $row = $stmt->get_result()->fetch_assoc();
-
-    $stmt->close();
-
-    if (!$row) {
-        http_response_code(404);
-        exit('Danh mục không tồn tại.');
+    if ($id > 0 && !$category) {
+        throw new DomainException('Danh mục không tồn tại.');
     }
 
-    $edit = $row;
+    if ($action === 'toggle' && $category) {
+
+        dbRun("UPDATE categories SET status = 1 - status WHERE id = ?", [$id]);
+        audit('category_toggle', 'category#' . $id, $category['name']);
+
+        return 'Đã cập nhật trạng thái danh mục.';
+    }
+
+    if ($action === 'delete' && $category) {
+
+        if (dbVal("SELECT 1 FROM products WHERE category_id = ? LIMIT 1", [$id]) ||
+            dbVal("SELECT 1 FROM categories WHERE parent_id = ? LIMIT 1", [$id])) {
+            throw new DomainException('Danh mục còn sản phẩm hoặc danh mục con. Hãy chuyển chúng đi trước.');
+        }
+
+        dbRun("DELETE FROM categories WHERE id = ?", [$id]);
+        audit('category_delete', 'category#' . $id, $category['name']);
+
+        return 'Đã xóa danh mục.';
+    }
+
+    if ($action !== 'save') {
+        return null;
+    }
+
+    $name = postText('name');
+    $slug = strtolower(postText('slug'));
+    $parentId = postInt('parent_id');
+
+    if ($name === '' || mb_strlen($name) > 150) {
+        throw new DomainException('Tên danh mục không hợp lệ.');
+    }
+
+    if (strlen($slug) > 150 || !preg_match('/^[a-z0-9]+(?:-[a-z0-9]+)*$/', $slug)) {
+        throw new DomainException('Slug chỉ gồm chữ thường không dấu, số và gạch ngang.');
+    }
+
+    if (dbVal("SELECT id FROM categories WHERE slug = ? AND id <> ?", [$slug, $id])) {
+        throw new DomainException('Slug danh mục đã tồn tại.');
+    }
+
+    // Toi da hai cap: cha va con
+    if ($parentId > 0) {
+
+        if ($parentId === $id || !dbVal(
+            "SELECT id FROM categories WHERE id = ? AND parent_id IS NULL", [$parentId]
+        )) {
+            throw new DomainException('Danh mục cha không hợp lệ.');
+        }
+
+        if ($id > 0 && dbVal("SELECT 1 FROM categories WHERE parent_id = ? LIMIT 1", [$id])) {
+            throw new DomainException('Danh mục đang có danh mục con nên không thể nằm trong danh mục khác.');
+        }
+    }
+
+    $values = [$name, $slug, $parentId ?: null, postText('status') === '1' ? 1 : 0];
+
+    if ($id > 0) {
+        $values[] = $id;
+        dbRun("UPDATE categories SET name = ?, slug = ?, parent_id = ?, status = ? WHERE id = ?", $values);
+    } else {
+        dbRun("INSERT INTO categories (name, slug, parent_id, status) VALUES (?, ?, ?, ?)", $values);
+        $id = (int) $GLOBALS['conn']->insert_id;
+    }
+
+    audit('category_save', 'category#' . $id, $name);
+
+    return 'Đã lưu danh mục.';
+
+}, 'frontend/admin/danhmuc.php');
+
+$edit = getInt('edit') > 0
+    ? dbRow("SELECT * FROM categories WHERE id = ?", [getInt('edit')])
+    : ['id' => 0, 'name' => '', 'slug' => '', 'status' => 1, 'parent_id' => null];
+
+if (!$edit) {
+    abortPage(404, 'Danh mục không tồn tại.');
 }
 
-// ================================
-// 3. LAY DANH SACH DANH MUC
-// ================================
+$categories = dbAll(
+    "SELECT c.*, p.name AS parent_name,
+        (SELECT COUNT(*) FROM products x WHERE x.category_id = c.id) AS total
+     FROM categories c LEFT JOIN categories p ON p.id = c.parent_id
+     ORDER BY COALESCE(c.parent_id, c.id), c.parent_id IS NOT NULL, c.id"
+);
 
-$categories = $conn->query(
-    "SELECT c.*,
-        (SELECT COUNT(*)
-         FROM products p
-         WHERE p.category_id = c.id) AS total_products
-     FROM categories c
-     ORDER BY c.id ASC"
-)->fetch_all(MYSQLI_ASSOC);
-
-require __DIR__ . '/../header.php';
-
+pageStart('Danh mục', 'Danh mục cha và danh mục con của sản phẩm.');
 ?>
 
-<link rel="stylesheet"
-      href="<?= url('css/admin.css') ?>">
-
-<main class="container manage-container">
-
-    <div class="manage-layout">
-
-        <!-- MENU QUAN TRI -->
-        <aside class="manage-sidebar">
-
-            <div class="manage-brand">
-                <i class="fa-solid fa-shield-halved"></i>
-                <div>
-                    <strong>Admin Center</strong>
-                    <small>Quản trị hệ thống</small>
-                </div>
-            </div>
-
-            <a href="<?= url('admin/index.php') ?>">
-                <i class="fa-solid fa-gauge-high"></i>
-                Tổng quan
-            </a>
-
-            <a href="<?= url('quanlysanpham.php') ?>">
-                <i class="fa-solid fa-box"></i>
-                Sản phẩm
-            </a>
-
-            <a class="active"
-               href="<?= url('admin/danhmuc.php') ?>">
-                <i class="fa-solid fa-layer-group"></i>
-                Danh mục
-            </a>
-
-            <a href="<?= url() ?>">
-                <i class="fa-solid fa-arrow-left"></i>
-                Về trang bán hàng
-            </a>
-
-        </aside>
-
-        <!-- NOI DUNG -->
-        <div class="manage-content">
-
-            <div class="manage-heading">
-
-                <div>
-                    <span class="eyebrow">CATEGORY MANAGEMENT</span>
-                    <h1>Quản lý danh mục</h1>
-                    <p>Thêm và tổ chức các nhóm sản phẩm.</p>
-                </div>
-
-                <a class="btn btn-primary"
-                   href="<?= url('admin/danhmuc.php#category-form') ?>">
-                    <i class="fa-solid fa-plus"></i>
-                    Thêm danh mục
-                </a>
-
-            </div>
-
-            <?php if ($success): ?>
-                <div class="alert alert-success">
-                    <?= e($success) ?>
-                </div>
-            <?php endif; ?>
-
-            <?php if ($error): ?>
-                <div class="alert alert-error">
-                    <?= e($error) ?>
-                </div>
-            <?php endif; ?>
-
-            <!-- FORM THEM SUA -->
-            <section class="manage-panel"
-                     id="category-form">
-
-                <h2>
-                    <?= $edit['id']
-                        ? 'Chỉnh sửa danh mục'
-                        : 'Thêm danh mục mới' ?>
-                </h2>
-
-                <form method="POST">
-
-                    <input type="hidden"
-                           name="csrf_token"
-                           value="<?= e(csrfToken()) ?>">
-
-                    <input type="hidden"
-                           name="action"
-                           value="save">
-
-                    <input type="hidden"
-                           name="id"
-                           value="<?= (int) $edit['id'] ?>">
-
-                    <div class="manage-form-grid">
-
-                        <div class="form-group">
-
-                            <label>Tên danh mục</label>
-
-                            <input type="text"
-                                   name="name"
-                                   value="<?= e($edit['name']) ?>"
-                                   placeholder="Ví dụ: Nội thất"
-                                   maxlength="150"
-                                   required>
-
-                        </div>
-
-                        <div class="form-group">
-
-                            <label>Slug</label>
-
-                            <input type="text"
-                                   name="slug"
-                                   value="<?= e($edit['slug']) ?>"
-                                   placeholder="Ví dụ: noi-that"
-                                   maxlength="150"
-                                   required>
-
-                        </div>
-
-                        <div class="form-group">
-
-                            <label>Trạng thái</label>
-
-                            <select name="status">
-
-                                <option value="1"
-                                    <?= $edit['status'] == 1
-                                        ? 'selected' : '' ?>>
-                                    Đang hiển thị
-                                </option>
-
-                                <option value="0"
-                                    <?= $edit['status'] == 0
-                                        ? 'selected' : '' ?>>
-                                    Đang ẩn
-                                </option>
-
-                            </select>
-
-                        </div>
-
-                    </div>
-
-                    <button type="submit"
-                            class="btn btn-primary">
-                        <i class="fa-solid fa-floppy-disk"></i>
-                        Lưu danh mục
-                    </button>
-
-                    <?php if ($edit['id']): ?>
-
-                        <a class="btn btn-outline"
-                           href="<?= url('admin/danhmuc.php') ?>">
-                            Hủy chỉnh sửa
-                        </a>
-
-                    <?php endif; ?>
-
-                </form>
-
-            </section>
-
-            <!-- DANH SACH DANH MUC -->
-            <section class="manage-panel">
-
-                <h2>
-                    Danh sách danh mục
-                    (<?= count($categories) ?>)
-                </h2>
-
-                <div class="table-wrap">
-
-                    <table class="manage-table">
-
-                        <thead>
-                            <tr>
-                                <th>ID</th>
-                                <th>Tên danh mục</th>
-                                <th>Slug</th>
-                                <th>Sản phẩm</th>
-                                <th>Trạng thái</th>
-                                <th>Thao tác</th>
-                            </tr>
-                        </thead>
-
-                        <tbody>
-
-                        <?php foreach ($categories as $c): ?>
-
-                            <tr>
-
-                                <td><?= (int) $c['id'] ?></td>
-
-                                <td>
-                                    <strong><?= e($c['name']) ?></strong>
-                                </td>
-
-                                <td><?= e($c['slug']) ?></td>
-
-                                <td><?= (int) $c['total_products'] ?></td>
-
-                                <td>
-
-                                    <span class="status-tag
-                                        <?= $c['status']
-                                            ? 'status-active'
-                                            : 'status-hidden' ?>">
-
-                                        <?= $c['status']
-                                            ? 'Hiển thị'
-                                            : 'Đang ẩn' ?>
-
-                                    </span>
-
-                                </td>
-
-                                <td>
-
-                                    <div class="table-actions">
-
-                                        <a class="action-edit"
-                                           href="?edit=<?= (int) $c['id'] ?>#category-form">
-
-                                            <i class="fa-solid fa-pen"></i>
-                                            Sửa
-
-                                        </a>
-
-                                        <form method="POST"
-                                              onsubmit="return confirm('Thay đổi trạng thái danh mục?')">
-
-                                            <input type="hidden"
-                                                   name="csrf_token"
-                                                   value="<?= e(csrfToken()) ?>">
-
-                                            <input type="hidden"
-                                                   name="action"
-                                                   value="toggle">
-
-                                            <input type="hidden"
-                                                   name="id"
-                                                   value="<?= (int) $c['id'] ?>">
-
-                                            <button class="action-hide"
-                                                    type="submit">
-
-                                                <?= $c['status']
-                                                    ? 'Ẩn'
-                                                    : 'Hiện' ?>
-
-                                            </button>
-
-                                        </form>
-
-                                    </div>
-
-                                </td>
-
-                            </tr>
-
-                        <?php endforeach; ?>
-
-                        </tbody>
-
-                    </table>
-
-                </div>
-
-            </section>
-
+<section class="manage-panel" id="category-form">
+
+    <h2><?= $edit['id'] ? 'Sửa danh mục' : 'Thêm danh mục' ?></h2>
+
+    <form method="POST">
+        <?= csrfField() ?>
+        <input type="hidden" name="id" value="<?= (int) $edit['id'] ?>">
+        <div class="manage-form-grid">
+            <div class="form-group"><label for="name">Tên danh mục</label>
+                <input name="name" id="name" maxlength="150" value="<?= e($edit['name']) ?>" required></div>
+            <div class="form-group"><label for="slug">Slug</label>
+                <input name="slug" id="slug" maxlength="150" placeholder="noi-that" value="<?= e($edit['slug']) ?>" required></div>
+            <div class="form-group"><label for="parent_id">Danh mục cha</label>
+                <select name="parent_id" id="parent_id">
+                    <option value="0">Không có (là danh mục cha)</option>
+                    <?php foreach ($categories as $c): ?>
+                        <?php if ($c['parent_id'] === null && (int) $c['id'] !== (int) $edit['id']): ?>
+                            <option value="<?= (int) $c['id'] ?>" <?= (int) $edit['parent_id'] === (int) $c['id'] ? 'selected' : '' ?>>
+                                <?= e($c['name']) ?></option>
+                        <?php endif; ?>
+                    <?php endforeach; ?>
+                </select></div>
+            <div class="form-group"><label for="status">Trạng thái</label>
+                <select name="status" id="status">
+                    <option value="1">Hiển thị</option>
+                    <option value="0" <?= $edit['status'] ? '' : 'selected' ?>>Đang ẩn</option>
+                </select></div>
         </div>
+        <button class="btn btn-primary" name="action" value="save">Lưu danh mục</button>
+        <?php if ($edit['id']): ?><a class="btn btn-outline" href="<?= url('frontend/admin/danhmuc.php') ?>">Hủy</a><?php endif; ?>
+    </form>
 
-    </div>
+</section>
 
-</main>
+<section class="manage-panel">
+    <div class="table-wrap"><table class="manage-table">
+        <thead><tr><th>Danh mục</th><th>Slug</th><th>Sản phẩm</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>
+        <tbody>
+        <?php foreach ($categories as $c): ?>
+            <tr>
+                <td><?= $c['parent_name'] ? '<small>' . e($c['parent_name']) . ' ›</small> ' : '' ?>
+                    <strong><?= e($c['name']) ?></strong></td>
+                <td><?= e($c['slug']) ?></td>
+                <td><?= (int) $c['total'] ?></td>
+                <td><?= tag($c['status'] ? 'Hiển thị' : 'Đang ẩn', $c['status']) ?></td>
+                <td><form method="POST" class="table-actions">
+                    <?= csrfField() ?>
+                    <input type="hidden" name="id" value="<?= (int) $c['id'] ?>">
+                    <a class="action-edit" href="?edit=<?= (int) $c['id'] ?>">Sửa</a>
+                    <button class="action-hide" name="action" value="toggle"><?= $c['status'] ? 'Ẩn' : 'Hiện' ?></button>
+                    <button class="action-hide" name="action" value="delete"
+                            onclick="return confirm('Xóa danh mục này?')">Xóa</button>
+                </form></td>
+            </tr>
+        <?php endforeach; ?>
+        </tbody>
+    </table></div>
+</section>
 
-<?php require __DIR__ . '/../footer.php'; ?>
+<?php pageEnd(); ?>

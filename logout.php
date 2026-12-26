@@ -1,12 +1,10 @@
-
 <?php
 
-require_once __DIR__ . '/functions.php';
+require_once __DIR__ . '/../../backend/xu_ly_chung/functions.php';
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 
-    http_response_code(405);
-    exit('Phương thức không được hỗ trợ.');
+    abortPage(405, 'Phương thức không được hỗ trợ.');
 
 }
 

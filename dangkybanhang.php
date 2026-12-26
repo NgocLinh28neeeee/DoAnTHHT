@@ -1,7 +1,6 @@
-
 <?php
 
-require_once __DIR__ . '/functions.php';
+require_once __DIR__ . '/../../backend/xu_ly_chung/functions.php';
 
 $user = requireLogin();
 
@@ -10,8 +9,7 @@ if (!in_array(
     ['customer', 'seller'],
     true
 )) {
-    http_response_code(403);
-    exit('Bạn không có quyền truy cập.');
+    abortPage(403, 'Bạn không có quyền truy cập.');
 }
 
 $userId = (int) $user['id'];
@@ -146,7 +144,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'Đã gửi yêu cầu. Vui lòng chờ Admin xét duyệt.'
         );
 
-        redirect('dangkybanhang.php');
+        redirect('frontend/account/dangkybanhang.php');
 
     } catch (DomainException $ex) {
 
@@ -196,7 +194,7 @@ $labels = [
     'rejected' => 'Yêu cầu bị từ chối'
 ];
 
-require 'header.php';
+require __DIR__ . '/../giao_dien_chung/header.php';
 ?>
 
 <main class="container shopping-page">
@@ -280,7 +278,7 @@ require 'header.php';
             </div>
 
             <a class="btn btn-primary"
-               href="<?= url('seller/index.php') ?>">
+               href="<?= url('frontend/seller/index.php') ?>">
 
                 Truy cập kênh người bán
 
@@ -377,4 +375,4 @@ require 'header.php';
 
 </main>
 
-<?php require 'footer.php'; ?>
+<?php require __DIR__ . '/../giao_dien_chung/footer.php'; ?>

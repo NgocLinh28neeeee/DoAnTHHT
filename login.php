@@ -1,7 +1,6 @@
-
 <?php
 
-require_once __DIR__ . '/functions.php';
+require_once __DIR__ . '/../../backend/xu_ly_chung/functions.php';
 
 if ($user = currentUser()) {
     redirectByRole($user['role']);
@@ -57,9 +56,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 // Tao lai ID phien de tang bao mat
                 session_regenerate_id(true);
 
+                unset($_SESSION['password_mark']);
                 $_SESSION['user_id'] = (int) $user['id'];
 
                 unset($_SESSION['csrf_token']);
+
+                // Quay lai trang dang xem do, chi trong web nay
+                $next = (string) ($_SESSION['after_login'] ?? '');
+
+                unset($_SESSION['after_login']);
+
+                if ($user['role'] === 'customer' &&
+                    strpos($next, BASE_URL) === 0 &&
+                    strpos($next, '//') === false &&
+                    strpos($next, '\\') === false) {
+
+                    header('Location: ' . $next);
+                    exit;
+                }
 
                 // Chuyen trang theo vai tro
                 redirectByRole($user['role']);
@@ -74,7 +88,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-require 'header.php';
+require __DIR__ . '/../giao_dien_chung/header.php';
 
 ?>
 
@@ -96,7 +110,7 @@ require 'header.php';
                 phù hợp với phong cách của bạn.
             </p>
 
-            <img src="<?= url('images/candle.jpg') ?>"
+            <img src="<?= url('frontend/images/candle.jpg') ?>"
                  alt="Nến thơm Green Relax">
 
             <span class="auth-caption">
@@ -133,7 +147,7 @@ require 'header.php';
             <?php endif; ?>
 
             <form method="POST"
-                  action="<?= url('login.php') ?>">
+                  action="<?= url('frontend/dang_nhap/login.php') ?>">
 
                 <input type="hidden"
                        name="csrf_token"
@@ -191,11 +205,15 @@ require 'header.php';
 
             </form>
 
+            <a href="<?= url('frontend/dang_nhap/quenmatkhau.php') ?>" class="auth-back">
+                Quên mật khẩu?
+            </a>
+
             <p class="auth-switch">
 
                 Chưa có tài khoản?
 
-                <a href="<?= url('register.php') ?>">
+                <a href="<?= url('frontend/dang_nhap/register.php') ?>">
                     Đăng ký ngay
                 </a>
 
@@ -214,4 +232,4 @@ require 'header.php';
 
 </main>
 
-<?php require 'footer.php'; ?>
+<?php require __DIR__ . '/../giao_dien_chung/footer.php'; ?>

@@ -1,7 +1,6 @@
-
 <?php
 
-require_once __DIR__ . '/../functions.php';
+require_once __DIR__ . '/../../backend/xu_ly_chung/functions.php';
 
 $admin = requireRole('admin');
 
@@ -133,7 +132,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 $check = $conn->prepare(
                     "SELECT used_count FROM vouchers
-                     WHERE id = ? FOR UPDATE"
+                     WHERE id = ? AND seller_id IS NULL FOR UPDATE"
                 );
 
                 $check->bind_param('i', $id);
@@ -192,11 +191,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $stmt->execute();
             $stmt->close();
 
+            audit('voucher_save', 'voucher ' . $code, "$type $value");
+
             $conn->commit();
 
             managerFlash('Lưu voucher thành công.');
 
-            redirect('admin/voucher.php');
+            redirect('frontend/admin/voucher.php');
         }
 
         if ($action === 'toggle' && $id > 0) {
@@ -211,9 +212,36 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $stmt->execute();
             $stmt->close();
 
+            audit('voucher_toggle', 'voucher#' . $id);
+
             managerFlash('Đã cập nhật trạng thái voucher.');
 
-            redirect('admin/voucher.php');
+            redirect('frontend/admin/voucher.php');
+        }
+
+        // Chi xoa ma chua dung; ma da dung thi khoa de giu lich su
+        if ($action === 'delete' && $id > 0) {
+
+            $conn->begin_transaction();
+
+            if (dbVal(
+                "SELECT 1 FROM orders WHERE voucher_id = ? LIMIT 1", [$id]
+            )) {
+                throw new DomainException(
+                    'Voucher đã có đơn hàng sử dụng. Hãy khóa thay vì xóa.'
+                );
+            }
+
+            dbRun("DELETE FROM voucher_saves WHERE voucher_id = ?", [$id]);
+            dbRun("DELETE FROM vouchers WHERE id = ?", [$id]);
+
+            audit('voucher_delete', 'voucher#' . $id);
+
+            $conn->commit();
+
+            managerFlash('Đã xóa voucher.');
+
+            redirect('frontend/admin/voucher.php');
         }
 
     } catch (DomainException $ex) {
@@ -241,7 +269,7 @@ $editId = (int) ($_GET['edit'] ?? 0);
 if ($editId > 0) {
 
     $stmt = $conn->prepare(
-        "SELECT * FROM vouchers WHERE id = ?"
+        "SELECT * FROM vouchers WHERE id = ? AND seller_id IS NULL"
     );
 
     $stmt->bind_param('i', $editId);
@@ -252,8 +280,7 @@ if ($editId > 0) {
     $stmt->close();
 
     if (!$row) {
-        http_response_code(404);
-        exit('Voucher không tồn tại.');
+        abortPage(404, 'Voucher không tồn tại.');
     }
 
     $edit = $row;
@@ -262,54 +289,19 @@ if ($editId > 0) {
 // DANH SACH VOUCHER
 
 $vouchers = $conn->query(
-    "SELECT * FROM vouchers ORDER BY id DESC"
+    "SELECT v.*, s.name AS shop_name FROM vouchers v
+     LEFT JOIN shops s ON s.seller_id = v.seller_id
+     ORDER BY v.id DESC"
 )->fetch_all(MYSQLI_ASSOC);
 
-require __DIR__ . '/../header.php';
+require __DIR__ . '/../giao_dien_chung/header.php';
 ?>
 
 <main class="container manage-container">
 
-    <div class="manage-layout">
+    <div>
 
-        <aside class="manage-sidebar">
-
-            <div class="manage-brand">
-                <i class="fa-solid fa-shield-halved"></i>
-                <div>
-                    <strong>Admin Center</strong>
-                    <small>Quản trị hệ thống</small>
-                </div>
-            </div>
-
-            <a href="<?= url('admin/index.php') ?>">
-                <i class="fa-solid fa-gauge-high"></i>
-                Tổng quan
-            </a>
-
-            <a href="<?= url('quanlysanpham.php') ?>">
-                <i class="fa-solid fa-box"></i>
-                Sản phẩm
-            </a>
-
-            <a href="<?= url('admin/danhmuc.php') ?>">
-                <i class="fa-solid fa-layer-group"></i>
-                Danh mục
-            </a>
-
-            <a href="<?= url('donhang.php') ?>">
-                <i class="fa-solid fa-bag-shopping"></i>
-                Đơn hàng
-            </a>
-
-            <a class="active"
-               href="<?= url('admin/voucher.php') ?>">
-                <i class="fa-solid fa-ticket"></i>
-                Voucher
-            </a>
-
-        </aside>
-
+        
         <div class="manage-content">
 
             <div class="manage-heading">
@@ -322,7 +314,7 @@ require __DIR__ . '/../header.php';
                 </div>
 
                 <a class="btn btn-primary"
-                   href="<?= url('admin/voucher.php#voucher-form') ?>">
+                   href="<?= url('frontend/admin/voucher.php#voucher-form') ?>">
                     + Thêm voucher
                 </a>
             </div>
@@ -456,7 +448,7 @@ require __DIR__ . '/../header.php';
 
                     <?php if ($edit['id']): ?>
                         <a class="btn btn-outline"
-                           href="<?= url('admin/voucher.php') ?>">
+                           href="<?= url('frontend/admin/voucher.php') ?>">
                             Hủy chỉnh sửa
                         </a>
                     <?php endif; ?>
@@ -493,6 +485,9 @@ require __DIR__ . '/../header.php';
 
                                 <td>
                                     <strong><?= e($v['code']) ?></strong>
+                                    <br><small><?= e($v['seller_id'] === null
+                                        ? 'Toàn hệ thống'
+                                        : ($v['shop_name'] ?? 'Cửa hàng')) ?></small>
                                 </td>
 
                                 <td>
@@ -542,10 +537,22 @@ require __DIR__ . '/../header.php';
 
                                     <div class="table-actions">
 
-                                        <a class="action-edit"
-                                           href="?edit=<?= (int) $v['id'] ?>#voucher-form">
-                                            Sửa
-                                        </a>
+                                        <?php if ($v['seller_id'] === null): ?>
+                                            <a class="action-edit"
+                                               href="?edit=<?= (int) $v['id'] ?>#voucher-form">
+                                                Sửa
+                                            </a>
+                                        <?php endif; ?>
+
+                                        <form method="POST"
+                                              onsubmit="return confirm('Xóa voucher này?')">
+                                            <?= csrfField() ?>
+                                            <input type="hidden" name="id"
+                                                   value="<?= (int) $v['id'] ?>">
+                                            <button class="action-hide"
+                                                    name="action"
+                                                    value="delete">Xóa</button>
+                                        </form>
 
                                         <form method="POST">
 
@@ -591,4 +598,4 @@ require __DIR__ . '/../header.php';
 
 </main>
 
-<?php require __DIR__ . '/../footer.php'; ?>
+<?php require __DIR__ . '/../giao_dien_chung/footer.php'; ?>

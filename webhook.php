@@ -2,7 +2,7 @@
 
 define('QLBANHANG_NO_SESSION', true);
 
-require_once __DIR__ . '/functions.php';
+require_once __DIR__ . '/../xu_ly_chung/functions.php';
 
 // Giai phong session neu dang hoat dong
 if (session_status() === PHP_SESSION_ACTIVE) {
@@ -129,7 +129,7 @@ try {
 
         !in_array(
             $data['code'] ?? '',
-            ['00', '99'],
+            ['00', '99', 'RF'],
             true
         ) ||
 
@@ -157,6 +157,14 @@ try {
             401,
             'Invalid signature'
         );
+    }
+
+    // Lenh hoan tien da duoc xac minh chu ky
+    if ($data['code'] === 'RF') {
+
+        [$status, $text] = applyRefundWebhook($data);
+
+        webhookResponse($status, $text);
     }
 
     // ========================================
