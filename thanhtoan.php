@@ -2,693 +2,758 @@
 
 require_once __DIR__ . '/../../backend/xu_ly_chung/functions.php';
 
-$admin = requireRole('admin');
+// ========================================
+// 1. KIEM TRA QUYEN TRUY CAP
+// ========================================
 
-$pageTitle = 'Quản lý thanh toán';
+$user = requireLogin();
 
-// =================================
-// 1. THONG KE GIAO DICH DEMO
-// =================================
+$isAdmin = $user['role'] === 'admin' ? 1 : 0;
 
-$stats = $conn->query(
-    "SELECT
-        COUNT(*) AS total,
-        SUM(status = 'paid') AS paid_count,
-        SUM(status = 'pending') AS pending_count,
-        SUM(status IN (
-            'failed', 'cancelled', 'expired'
-        )) AS failed_count,
-        COALESCE(SUM(
-            CASE
-                WHEN status = 'paid'
-                THEN amount
-                ELSE 0
-            END
-        ), 0) AS paid_amount
-     FROM payments
-     WHERE provider = 'demo'
-       AND currency = 'VND'"
-)->fetch_assoc();
+if (!in_array(
+    $user['role'],
+    ['admin', 'customer'],
+    true
+)) {
 
-// =================================
-// 2. TIM KIEM VA LOC GIAO DICH
-// =================================
-
-$search = isset($_GET['q']) &&
-          is_string($_GET['q'])
-    ? trim($_GET['q'])
-    : '';
-
-$status = isset($_GET['status']) &&
-          is_string($_GET['status'])
-    ? $_GET['status']
-    : '';
-
-$allowed = [
-    'pending',
-    'paid',
-    'failed',
-    'cancelled',
-    'expired'
-];
-
-if (!in_array($status, $allowed, true)) {
-    $status = '';
+    abortPage(403, 'Bạn không có quyền truy cập.');
 }
 
-$keyword = '%' . $search . '%';
+$userId = (int) $user['id'];
 
-$page = min(
-    100000,
-    max(1, (int) ($_GET['page'] ?? 1))
-);
-
-$offset = ($page - 1) * 20;
-
-$stmt = $conn->prepare(
-    "SELECT p.*,
-            o.order_code,
-            o.payment_status AS order_payment_status,
-            o.status AS order_status
-     FROM payments p
-     JOIN orders o ON o.id = p.order_id
-     WHERE p.provider = 'demo'
-       AND (? = '' OR p.status = ?)
-       AND o.order_code LIKE ?
-     ORDER BY p.id DESC
-     LIMIT 21 OFFSET ?"
-);
-
-$stmt->bind_param(
-    'sssi',
-    $status,
-    $status,
-    $keyword,
-    $offset
-);
-
-$stmt->execute();
-
-$payments = $stmt->get_result()
-                 ->fetch_all(MYSQLI_ASSOC);
-
-$stmt->close();
-
-$hasNext = count($payments) > 20;
-
-if ($hasNext) {
-    array_pop($payments);
-}
-
-// =================================
-// 3. XEM CHI TIET GIAO DICH
-// =================================
-
-$selected = null;
-$events = [];
-
-$paymentId = filter_input(
+$orderId = filter_input(
     INPUT_GET,
     'id',
     FILTER_VALIDATE_INT
 );
 
-if ($paymentId && $paymentId > 0) {
+if (!$orderId || $orderId < 1) {
 
-    $stmt = $conn->prepare(
-        "SELECT p.*, o.order_code,
-                o.total AS order_total,
-                o.payment_status AS order_payment_status
-         FROM payments p
-         JOIN orders o ON o.id = p.order_id
-         WHERE p.id = ?
-           AND p.provider = 'demo'"
-    );
-
-    $stmt->bind_param('i', $paymentId);
-    $stmt->execute();
-
-    $selected = $stmt->get_result()->fetch_assoc();
-
-    $stmt->close();
-
-    if (!$selected) {
-
-        abortPage(404, 'Không tìm thấy giao dịch.');
-    }
-
-    // Lay nhat ky webhook
-    $stmt = $conn->prepare(
-        "SELECT id, event_key, event_type,
-                amount, signature_valid,
-                result, created_at
-         FROM payment_events
-         WHERE payment_id = ?
-         ORDER BY id DESC
-         LIMIT 100"
-    );
-
-    $stmt->bind_param('i', $paymentId);
-    $stmt->execute();
-
-    $events = $stmt->get_result()
-                   ->fetch_all(MYSQLI_ASSOC);
-
-    $stmt->close();
+    abortPage(404, 'Đơn hàng không tồn tại.');
 }
 
+// ========================================
+// 2. KIEM TRA DON HANG
+// ========================================
+
+$stmt = $conn->prepare(
+    "SELECT *
+     FROM orders
+     WHERE id = ?
+     AND (? = 1 OR user_id = ?)
+     AND payment_method = 'online'"
+);
+
+$stmt->bind_param(
+    'iii',
+    $orderId,
+    $isAdmin,
+    $userId
+);
+
+$stmt->execute();
+
+$order = $stmt->get_result()->fetch_assoc();
+
+$stmt->close();
+
+if (!$order) {
+
+    abortPage(404, 'Không tìm thấy đơn hàng trực tuyến.');
+}
+
+// ========================================
+// 3. KIEM TRA THOI HAN THANH TOAN
+// ========================================
+
+finishDemoOrder($orderId);
+
+$payment = getDemoPayment($orderId);
+
+if (!$payment) {
+
+    abortPage(404, 'Không tìm thấy giao dịch.');
+}
+
+// ========================================
+// 4. API KIEM TRA TRANG THAI THANH TOAN
+// ========================================
+
+if (($_GET['status'] ?? '') === '1') {
+
+    header(
+        'Content-Type: application/json; charset=utf-8'
+    );
+
+    header('Cache-Control: no-store');
+
+    echo json_encode([
+
+        'status' => $payment['status'],
+
+        'remaining' => max(
+            0,
+            (int) $payment['expires_at'] - time()
+        )
+
+    ]);
+
+    exit;
+}
+
+// ========================================
+// 5. XU LY CAC NUT THANH TOAN
+// ========================================
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+
+    verifyCsrf();
+
+    $action = postText('action');
+
+    try {
+
+        // Huy giao dich
+        if ($action === 'cancel') {
+
+            if (!finishDemoOrder($orderId, true)) {
+
+                throw new DomainException(
+                    'Giao dịch đã kết thúc.'
+                );
+            }
+
+            shopMessage(
+                'Đã kết thúc giao dịch và hoàn lại tồn kho.'
+            );
+
+        // Dat lai don hang
+        } elseif ($action === 'retry' && !$isAdmin) {
+
+            retryDemoOrder(
+                $orderId,
+                $userId
+            );
+
+            shopMessage(
+                'Đã đưa sản phẩm trở lại giỏ hàng. '
+                . 'Vui lòng kiểm tra giá và số lượng.'
+            );
+
+            redirect('frontend/shopping/giohang.php');
+
+        // Mo phong webhook
+        } elseif (!$isAdmin && in_array(
+            $action,
+            ['success', 'failed', 'replay'],
+            true
+        )) {
+
+            // Gui lai webhook da thanh cong
+            if ($action === 'replay') {
+
+                if ($payment['status'] !== 'paid') {
+
+                    throw new DomainException(
+                        'Chỉ thử gửi lại webhook đã thành công.'
+                    );
+                }
+
+            } elseif ($payment['status'] !== 'pending') {
+
+                throw new DomainException(
+                    'Giao dịch không còn chờ thanh toán.'
+                );
+            }
+
+            // Gui thong bao thanh toan demo
+            $result = sendDemoWebhook(
+                $payment,
+                $action !== 'failed'
+            );
+
+            shopMessage(
+                'Kết quả webhook: '
+                . ($result['message'] ?? 'OK')
+            );
+
+        } else {
+
+            throw new DomainException(
+                'Thao tác không hợp lệ.'
+            );
+        }
+
+    } catch (DomainException $ex) {
+
+        shopMessage(
+            $ex->getMessage(),
+            true
+        );
+
+    } catch (Throwable $ex) {
+
+        error_log($ex->getMessage());
+
+        shopMessage(
+            'Không thể xử lý thanh toán Demo.',
+            true
+        );
+    }
+
+    redirect(
+        'frontend/thanh_toan/thanhtoan.php?id=' . $orderId
+    );
+}
+
+// ========================================
+// 6. CHUAN BI DU LIEU GIAO DIEN
+// ========================================
+
+$pageTitle = 'Thanh toán trực tuyến';
+
+$message = takeShopMessage();
+
+$pending = $payment['status'] === 'pending';
+
+$paid = $payment['status'] === 'paid';
+
+$remaining = max(
+    0,
+    (int) $payment['expires_at'] - time()
+);
+
+// Noi dung QR Demo
+$qrText = 'QLBANHANG-DEMO:'
+    . $payment['gateway_order_code']
+    . ':'
+    . $payment['amount']
+    . ':VND';
+
 require __DIR__ . '/../giao_dien_chung/header.php';
+
 ?>
 
-<main class="container manage-container">
+<main class="container shopping-page">
 
-    <div>
+    <!-- DUONG DAN -->
 
+    <div class="breadcrumb">
 
-        <div class="manage-content">
+        <a href="<?= url() ?>">
+            Trang chủ
+        </a>
 
-            <div class="manage-heading">
+        / Thanh toán
 
-                <div>
+    </div>
 
-                    <span class="eyebrow">
-                        PAYMENT MANAGEMENT
-                    </span>
+    <!-- CAC BUOC DAT HANG -->
 
-                    <h1>Quản lý giao dịch thanh toán</h1>
+    <div class="checkout-steps">
 
-                    <p>
-                        Theo dõi giao dịch và nhật ký webhook.
-                    </p>
+        <div class="checkout-step active">
 
-                </div>
+            <span>✓</span>
 
-            </div>
+            Giỏ hàng
 
-            <div class="detail-note">
+        </div>
 
-                <i class="fa-solid fa-circle-info"></i>
+        <div class="checkout-step active">
 
-                Dữ liệu dưới đây thuộc môi trường
-                thanh toán Demo, không phải tiền thực nhận.
+            <span>02</span>
 
-            </div>
+            Thanh toán
 
-            <!-- THE THONG KE -->
+        </div>
 
-            <div class="manage-stats payment-admin-stats">
+        <div class="checkout-step
+            <?= $paid ? 'active' : '' ?>">
 
-                <div>
+            <span>
+                <?= $paid ? '✓' : '03' ?>
+            </span>
 
-                    <i class="fa-solid fa-wallet"></i>
-
-                    <span>Giá trị đã thanh toán Demo</span>
-
-                    <strong class="stat-money">
-
-                        <?= money($stats['paid_amount']) ?>
-
-                    </strong>
-
-                </div>
-
-                <div>
-
-                    <i class="fa-solid fa-circle-check"></i>
-
-                    <span>Thành công</span>
-
-                    <strong>
-                        <?= (int) $stats['paid_count'] ?>
-                    </strong>
-
-                </div>
-
-                <div>
-
-                    <i class="fa-regular fa-clock"></i>
-
-                    <span>Đang chờ</span>
-
-                    <strong>
-                        <?= (int) $stats['pending_count'] ?>
-                    </strong>
-
-                </div>
-
-                <div>
-
-                    <i class="fa-solid fa-circle-xmark"></i>
-
-                    <span>Không thành công</span>
-
-                    <strong>
-                        <?= (int) $stats['failed_count'] ?>
-                    </strong>
-
-                </div>
-
-            </div>
-
-            <!-- CHI TIET GIAO DICH -->
-
-            <?php if ($selected): ?>
-
-                <section class="manage-panel"
-                         id="payment-detail">
-
-                    <h2>Chi tiết giao dịch</h2>
-
-                    <div class="manage-form-grid">
-
-                        <div class="payment-detail-row">
-
-                            <small>Mã đơn hàng</small>
-
-                            <strong>
-                                <?= e($selected['order_code']) ?>
-                            </strong>
-
-                        </div>
-
-                        <div class="payment-detail-row">
-
-                            <small>Mã yêu cầu thanh toán</small>
-
-                            <strong>
-                                <?= e($selected['gateway_order_code']) ?>
-                            </strong>
-
-                        </div>
-
-                        <div class="payment-detail-row">
-
-                            <small>Số tiền giao dịch</small>
-
-                            <strong>
-                                <?= money($selected['amount']) ?>
-                            </strong>
-
-                        </div>
-
-                        <div class="payment-detail-row">
-
-                            <small>Tổng tiền đơn hàng</small>
-
-                            <strong>
-                                <?= money($selected['order_total']) ?>
-                            </strong>
-
-                        </div>
-
-                        <div class="payment-detail-row">
-
-                            <small>Trạng thái giao dịch</small>
-
-                            <strong>
-                                <?= e(demoPaymentStatus(
-                                    $selected['status']
-                                )) ?>
-                            </strong>
-
-                        </div>
-
-                        <div class="payment-detail-row">
-
-                            <small>Thanh toán của đơn hàng</small>
-
-                            <strong>
-                                <?= e(paymentStatusText(
-                                    $selected['order_payment_status']
-                                )) ?>
-                            </strong>
-
-                        </div>
-
-                        <div class="payment-detail-row">
-
-                            <small>Mã giao dịch</small>
-
-                            <strong>
-                                <?= e(
-                                    $selected['transaction_ref']
-                                    ?? 'Chưa có'
-                                ) ?>
-                            </strong>
-
-                        </div>
-
-                        <div class="payment-detail-row">
-
-                            <small>Thời điểm thanh toán</small>
-
-                            <strong>
-                                <?= e(
-                                    $selected['paid_at']
-                                    ?? 'Chưa thanh toán'
-                                ) ?>
-                            </strong>
-
-                        </div>
-
-                    </div>
-
-                    <div class="dashboard-links">
-
-                        <a class="btn btn-primary"
-                           href="<?= url(
-                               'frontend/shopping/donhang.php?id='
-                               . $selected['order_id']
-                           ) ?>">
-
-                            Xem đơn hàng
-
-                        </a>
-
-                        <a class="btn btn-outline"
-                           href="<?= url(
-                               'frontend/admin/thanhtoan.php'
-                           ) ?>">
-
-                            Đóng chi tiết
-
-                        </a>
-
-                    </div>
-
-                    <!-- NHAT KY WEBHOOK -->
-
-                    <h2>Nhật ký webhook</h2>
-
-                    <div class="table-wrap">
-
-                        <table class="manage-table">
-
-                            <thead>
-                                <tr>
-                                    <th>Sự kiện</th>
-                                    <th>Số tiền</th>
-                                    <th>Chữ ký</th>
-                                    <th>Kết quả</th>
-                                    <th>Thời gian</th>
-                                </tr>
-                            </thead>
-
-                            <tbody>
-
-                            <?php foreach ($events as $ev): ?>
-
-                                <tr>
-
-                                    <td>
-
-                                        <?= e($ev['event_type']) ?>
-
-                                        <br>
-
-                                        <small>
-                                            <?= e($ev['event_key']) ?>
-                                        </small>
-
-                                    </td>
-
-                                    <td>
-                                        <?= money($ev['amount']) ?>
-                                    </td>
-
-                                    <td>
-                                        <?= $ev['signature_valid']
-                                            ? 'Hợp lệ'
-                                            : 'Không hợp lệ' ?>
-                                    </td>
-
-                                    <td>
-
-                                        <span class="status-tag
-                                            <?= $ev['result'] === 'applied'
-                                                ? 'status-active'
-                                                : 'status-hidden' ?>">
-
-                                            <?= e($ev['result']) ?>
-
-                                        </span>
-
-                                    </td>
-
-                                    <td>
-                                        <?= e($ev['created_at']) ?>
-                                    </td>
-
-                                </tr>
-
-                            <?php endforeach; ?>
-
-                            <?php if (!$events): ?>
-
-                                <tr>
-                                    <td colspan="5">
-                                        Chưa có sự kiện webhook.
-                                    </td>
-                                </tr>
-
-                            <?php endif; ?>
-
-                            </tbody>
-
-                        </table>
-
-                    </div>
-
-                </section>
-
-            <?php endif; ?>
-
-            <!-- DOI SOAT VOI DON HANG -->
-
-            <?php
-            $mismatches = dbAll(
-                "SELECT p.id, o.order_code, p.amount, o.total, p.status,
-                        o.payment_status
-                 FROM payments p JOIN orders o ON o.id = p.order_id
-                 WHERE p.amount <> o.total
-                 OR (p.status = 'paid' AND o.payment_status <> 'paid')
-                 OR (p.status <> 'paid' AND o.payment_status = 'paid')
-                 OR (p.status = 'paid' AND NOT EXISTS (
-                    SELECT 1 FROM payment_events ev
-                    WHERE ev.payment_id = p.id AND ev.signature_valid = 1
-                    AND ev.result = 'applied'))
-                 ORDER BY p.id DESC LIMIT 50"
-            );
-
-            $refunds = dbRow(
-                "SELECT COUNT(*) AS total,
-                        COALESCE(SUM(refund_amount), 0) AS amount
-                 FROM support_requests WHERE status = 'refunded'"
-            );
-            ?>
-
-            <section class="manage-panel">
-
-                <h2>Đối soát</h2>
-
-                <p>
-                    Đã hoàn tiền <?= (int) $refunds['total'] ?> yêu cầu,
-                    tổng <?= money($refunds['amount']) ?>.
-                    <a href="<?= url('frontend/admin/yeucau.php') ?>">
-                        <strong>Quản lý hoàn tiền</strong></a>
-                </p>
-
-                <?php if (!$mismatches): ?>
-                    <p class="alert alert-success">
-                        Mọi giao dịch khớp với đơn hàng và có xác nhận từ cổng thanh toán.
-                    </p>
-                <?php endif; ?>
-
-                <?php foreach ($mismatches as $m): ?>
-                    <p class="alert alert-error">
-                        Đơn <?= e($m['order_code']) ?>: giao dịch
-                        <?= money($m['amount']) ?>
-                        (<?= e(demoPaymentStatus($m['status'])) ?>),
-                        đơn <?= money($m['total']) ?>
-                        (<?= e(paymentStatusText($m['payment_status'])) ?>).
-                        <a href="?id=<?= (int) $m['id'] ?>#payment-detail">
-                            <strong>Kiểm tra</strong></a>
-                    </p>
-                <?php endforeach; ?>
-
-            </section>
-
-            <!-- DANH SACH GIAO DICH -->
-
-            <section class="manage-panel">
-
-                <h2>Danh sách giao dịch</h2>
-
-                <form method="GET" class="order-filter">
-
-                    <input type="search"
-                           name="q"
-                           value="<?= e($search) ?>"
-                           placeholder="Nhập mã đơn hàng...">
-
-                    <select name="status">
-
-                        <option value="">
-                            Tất cả trạng thái
-                        </option>
-
-                        <?php foreach ($allowed as $s): ?>
-
-                            <option value="<?= e($s) ?>"
-                                <?= $status === $s
-                                    ? 'selected' : '' ?>>
-
-                                <?= e(demoPaymentStatus($s)) ?>
-
-                            </option>
-
-                        <?php endforeach; ?>
-
-                    </select>
-
-                    <button class="btn btn-primary">
-                        Tìm kiếm
-                    </button>
-
-                </form>
-
-                <div class="table-wrap">
-
-                    <table class="manage-table">
-
-                        <thead>
-
-                            <tr>
-                                <th>ID</th>
-                                <th>Mã đơn</th>
-                                <th>Cổng thanh toán</th>
-                                <th>Số tiền</th>
-                                <th>Trạng thái</th>
-                                <th>Ngày tạo</th>
-                                <th>Chi tiết</th>
-                            </tr>
-
-                        </thead>
-
-                        <tbody>
-
-                        <?php foreach ($payments as $p): ?>
-
-                            <tr>
-
-                                <td><?= (int) $p['id'] ?></td>
-
-                                <td>
-                                    <strong>
-                                        <?= e($p['order_code']) ?>
-                                    </strong>
-                                </td>
-
-                                <td><?= e($p['provider']) ?></td>
-
-                                <td class="table-price">
-
-                                    <?= money($p['amount']) ?>
-
-                                </td>
-
-                                <td>
-
-                                    <span class="payment-state
-                                        payment-state-<?= e($p['status']) ?>">
-
-                                        <?= e(demoPaymentStatus(
-                                            $p['status']
-                                        )) ?>
-
-                                    </span>
-
-                                </td>
-
-                                <td><?= e($p['created_at']) ?></td>
-
-                                <td>
-
-                                    <a class="action-edit"
-                                       href="<?= url(
-                                           'frontend/admin/thanhtoan.php?id='
-                                           . $p['id']
-                                           . '#payment-detail'
-                                       ) ?>">
-
-                                        Xem chi tiết
-
-                                    </a>
-
-                                </td>
-
-                            </tr>
-
-                        <?php endforeach; ?>
-
-                        <?php if (!$payments): ?>
-
-                            <tr>
-                                <td colspan="7">
-                                    Không có giao dịch phù hợp.
-                                </td>
-                            </tr>
-
-                        <?php endif; ?>
-
-                        </tbody>
-
-                    </table>
-
-                </div>
-
-                <div class="pagination">
-
-                    <?php if ($page > 1): ?>
-
-                        <a class="btn btn-outline"
-                           href="?<?= e(http_build_query([
-                               'q' => $search,
-                               'status' => $status,
-                               'page' => $page - 1
-                           ])) ?>">
-
-                            Trang trước
-
-                        </a>
-
-                    <?php endif; ?>
-
-                    <span>Trang <?= $page ?></span>
-
-                    <?php if ($hasNext): ?>
-
-                        <a class="btn btn-outline"
-                           href="?<?= e(http_build_query([
-                               'q' => $search,
-                               'status' => $status,
-                               'page' => $page + 1
-                           ])) ?>">
-
-                            Trang sau
-
-                        </a>
-
-                    <?php endif; ?>
-
-                </div>
-
-            </section>
+            Hoàn tất
 
         </div>
 
     </div>
 
+    <!-- THONG BAO -->
+
+    <?php if ($message): ?>
+
+        <div class="alert
+            <?= $message['error']
+                ? 'alert-error'
+                : 'alert-success' ?>">
+
+            <?= e($message['text']) ?>
+
+        </div>
+
+    <?php endif; ?>
+
+    <div class="payment-layout">
+
+        <!-- KHU VUC THANH TOAN -->
+
+        <section class="payment-card">
+
+            <span class="eyebrow">
+
+                ONLINE PAYMENT — DEMO
+
+            </span>
+
+            <h1>Thanh toán đơn hàng</h1>
+
+            <!-- SO TIEN -->
+
+            <div class="payment-amount">
+
+                <?= money($payment['amount']) ?>
+
+            </div>
+
+            <!-- TRANG THAI -->
+
+            <div class="payment-state
+                payment-state-<?= e($payment['status']) ?>">
+
+                <?= e(
+                    demoPaymentStatus(
+                        $payment['status']
+                    )
+                ) ?>
+
+            </div>
+
+            <!-- GIAO DICH DANG CHO -->
+
+            <?php if ($pending): ?>
+
+                <!-- MA QR -->
+
+                <div class="qr-box">
+
+                    <div id="paymentQR"
+                         data-qr="<?= e($qrText) ?>">
+                    </div>
+
+                    <small>
+                        QLBANHANG DEMO QR
+                    </small>
+
+                </div>
+
+                <p class="qr-description">
+
+                    Mã QR dùng để minh họa,
+                    không dùng để chuyển tiền.
+
+                </p>
+
+                <!-- DONG HO DEM NGUOC -->
+
+                <div class="payment-timer">
+
+                    <small>
+                        Thời gian còn lại
+                    </small>
+
+                    <strong
+                        id="paymentCountdown"
+
+                        data-remaining="<?= $remaining ?>"
+
+                        data-status-url="<?= e(
+                            url(
+                                'frontend/thanh_toan/thanhtoan.php?id='
+                                . $orderId
+                                . '&status=1'
+                            )
+                        ) ?>">
+
+                        <?= sprintf(
+                            '%02d:%02d',
+                            intdiv($remaining, 60),
+                            $remaining % 60
+                        ) ?>
+
+                    </strong>
+
+                </div>
+
+                <!-- CAC NUT THANH TOAN -->
+
+                <form
+                    method="POST"
+                    class="payment-demo-actions">
+
+                    <input
+                        type="hidden"
+                        name="csrf_token"
+                        value="<?= e(csrfToken()) ?>">
+
+                    <?php if (!$isAdmin): ?>
+
+                        <!-- THANH CONG -->
+
+                        <button
+                            class="btn btn-primary"
+                            type="submit"
+                            name="action"
+                            value="success">
+
+                            <i class="fa-solid fa-circle-check"></i>
+
+                            Mô phỏng thanh toán thành công
+
+                        </button>
+
+                        <!-- THAT BAI -->
+
+                        <button
+                            class="btn btn-danger-outline"
+                            type="submit"
+                            name="action"
+                            value="failed">
+
+                            Mô phỏng giao dịch thất bại
+
+                        </button>
+
+                    <?php endif; ?>
+
+                    <!-- HUY THANH TOAN -->
+
+                    <button
+                        class="btn btn-outline"
+                        type="submit"
+                        name="action"
+                        value="cancel"
+                        onclick="return confirm(
+                            'Hủy giao dịch Demo?'
+                        )">
+
+                        Hủy thanh toán
+
+                    </button>
+
+                </form>
+
+            <!-- THANH TOAN THANH CONG -->
+
+            <?php elseif ($paid): ?>
+
+                <div class="payment-result success-result">
+
+                    <i class="fa-solid fa-circle-check"></i>
+
+                    <h2>
+
+                        Thanh toán Demo thành công!
+
+                    </h2>
+
+                    <p>
+
+                        Giao dịch đã được webhook xác minh
+                        và cập nhật vào hệ thống.
+
+                    </p>
+
+                </div>
+
+                <a
+                    class="btn btn-primary"
+
+                    href="<?= url(
+                        'frontend/shopping/donhang.php?id=' . $orderId
+                    ) ?>">
+
+                    Xem chi tiết đơn hàng
+
+                </a>
+
+                <!-- KIEM THU WEBHOOK TRUNG LAP -->
+
+                <?php if (!$isAdmin): ?>
+
+                    <form
+                        method="POST"
+                        class="payment-demo-actions">
+
+                        <input
+                            type="hidden"
+                            name="csrf_token"
+                            value="<?= e(csrfToken()) ?>">
+
+                        <button
+                            type="submit"
+                            name="action"
+                            value="replay"
+                            class="btn btn-outline">
+
+                            Gửi lại webhook để kiểm thử
+
+                        </button>
+
+                    </form>
+
+                <?php endif; ?>
+
+            <!-- THAT BAI HOAC HET HAN -->
+
+            <?php else: ?>
+
+                <div class="payment-result failed-result">
+
+                    <i class="fa-solid fa-circle-xmark"></i>
+
+                    <h2>
+
+                        Giao dịch đã kết thúc
+
+                    </h2>
+
+                    <p>
+
+                        Đơn hàng đã hủy.
+                        Hệ thống đã hoàn lại tồn kho.
+
+                    </p>
+
+                </div>
+
+                <?php if (!$isAdmin): ?>
+
+                    <form method="POST">
+
+                        <input
+                            type="hidden"
+                            name="csrf_token"
+                            value="<?= e(csrfToken()) ?>">
+
+                        <button
+                            class="btn btn-primary"
+                            type="submit"
+                            name="action"
+                            value="retry">
+
+                            Đặt lại đơn hàng
+
+                        </button>
+
+                    </form>
+
+                <?php endif; ?>
+
+            <?php endif; ?>
+
+        </section>
+
+        <!-- ========================================
+             THONG TIN GIAO DICH
+        ========================================= -->
+
+        <aside class="order-summary">
+
+            <span class="eyebrow">
+
+                TRANSACTION DETAILS
+
+            </span>
+
+            <h2>Thông tin giao dịch</h2>
+
+            <!-- MA DON HANG -->
+
+            <div class="payment-detail-row">
+
+                <small>
+                    Mã đơn hàng
+                </small>
+
+                <strong>
+
+                    <?= e($order['order_code']) ?>
+
+                </strong>
+
+            </div>
+
+            <!-- MA YEU CAU THANH TOAN -->
+
+            <div class="payment-detail-row">
+
+                <small>
+                    Mã yêu cầu thanh toán
+                </small>
+
+                <strong>
+
+                    <?= e(
+                        $payment['gateway_order_code']
+                    ) ?>
+
+                </strong>
+
+            </div>
+
+            <!-- CONG THANH TOAN -->
+
+            <div class="payment-detail-row">
+
+                <small>
+                    Cổng thanh toán
+                </small>
+
+                <strong>
+                    Payment Demo
+                </strong>
+
+            </div>
+
+            <!-- SO TIEN -->
+
+            <div class="payment-detail-row">
+
+                <small>Số tiền</small>
+
+                <strong>
+
+                    <?= money($payment['amount']) ?>
+
+                </strong>
+
+            </div>
+
+            <!-- TRANG THAI -->
+
+            <div class="payment-detail-row">
+
+                <small>Trạng thái</small>
+
+                <strong>
+
+                    <?= e(
+                        demoPaymentStatus(
+                            $payment['status']
+                        )
+                    ) ?>
+
+                </strong>
+
+            </div>
+
+            <!-- MA GIAO DICH -->
+
+            <?php if ($payment['transaction_ref']): ?>
+
+                <div class="payment-detail-row">
+
+                    <small>
+                        Mã giao dịch
+                    </small>
+
+                    <strong>
+
+                        <?= e(
+                            $payment['transaction_ref']
+                        ) ?>
+
+                    </strong>
+
+                </div>
+
+            <?php endif; ?>
+
+            <!-- THOI DIEM THANH TOAN -->
+
+            <?php if ($payment['paid_at']): ?>
+
+                <div class="payment-detail-row">
+
+                    <small>
+
+                        Thời điểm xác nhận
+
+                    </small>
+
+                    <strong>
+
+                        <?= e(
+                            $payment['paid_at']
+                        ) ?>
+
+                    </strong>
+
+                </div>
+
+            <?php endif; ?>
+
+            <!-- LUU Y -->
+
+            <div class="detail-note">
+
+                <i class="fa-solid fa-circle-info"></i>
+
+                Đây là môi trường mô phỏng.
+                Không có giao dịch ngân hàng thực tế.
+
+            </div>
+
+            <!-- KIEM TRA LAI TRANG THAI -->
+
+            <a
+                class="btn btn-outline checkout-button"
+
+                href="<?= url(
+                    'frontend/thanh_toan/thanhtoan.php?id=' . $orderId
+                ) ?>">
+
+                <i class="fa-solid fa-rotate-right"></i>
+
+                Kiểm tra trạng thái
+
+            </a>
+
+            <?php if (!$isAdmin): ?>
+
+                <a class="btn btn-outline checkout-button"
+                   href="<?= url(
+                       'frontend/shopping/yeucau.php?type=payment&order=' . $orderId
+                   ) ?>">
+                    Báo lỗi thanh toán
+                </a>
+
+            <?php endif; ?>
+
+            <!-- QUAY LAI DON HANG -->
+
+            <a
+                class="continue-shopping"
+
+                href="<?= url(
+                    'frontend/shopping/donhang.php?id=' . $orderId
+                ) ?>">
+
+                Quay lại đơn hàng
+
+            </a>
+
+        </aside>
+
+    </div>
+
 </main>
+
+<!-- THU VIEN TAO MA QR -->
+
+<script src="<?= url('frontend/js/qrcode.min.js') ?>"></script>
 
 <?php require __DIR__ . '/../giao_dien_chung/footer.php'; ?>

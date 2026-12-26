@@ -1,6 +1,6 @@
 <?php
 
-require_once __DIR__ . '/functions.php';
+require_once __DIR__ . '/../../backend/xu_ly_chung/functions.php';
 
 $user = requireRole('customer');
 
@@ -17,7 +17,27 @@ $address = $user['address'] ?? '';
 $note = '';
 $code = '';
 
-$paymentMethod = 'cod';
+// Dia chi da luu va phuong thuc duoc Admin bat
+$addresses = dbAll(
+    "SELECT * FROM addresses WHERE user_id = ?
+     ORDER BY is_default DESC, id DESC",
+    [$userId]
+);
+
+if ($addresses) {
+    $name = $addresses[0]['receiver_name'];
+    $phone = $addresses[0]['phone'];
+    $address = $addresses[0]['address'];
+}
+
+$payMethods = array_keys(array_filter([
+    'cod' => setting('pay_cod', '1') === '1',
+    'online' => setting('pay_online', '1') === '1'
+]));
+
+$paymentMethod = $payMethods[0] ?? 'cod';
+
+$shipMethod = 'standard';
 
 // Giai phong cac don demo da het han
 expireDemoPayments();
@@ -41,7 +61,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $paymentMethod = postText('payment_method');
 
     if ($paymentMethod === '') {
-        $paymentMethod = 'cod';
+        $paymentMethod = $payMethods[0] ?? 'cod';
+    }
+
+    $shipMethod = postText('shipping_method');
+
+    if (!isset(shippingOptions()[$shipMethod])) {
+        $shipMethod = 'standard';
     }
 
     // ==============================
@@ -86,7 +112,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             if (!in_array(
                 $paymentMethod,
-                ['cod', 'online'],
+                $payMethods,
                 true
             )) {
 
@@ -126,7 +152,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             // Tinh lai gia, ton kho, voucher
             $quote = checkoutQuote(
-                $userId, $code, true
+                $userId, $code, true, $shipMethod
             );
 
             $signature = checkoutSignature($quote);
@@ -164,14 +190,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                  receiver_phone, receiver_address, note,
                  subtotal, shipping_fee, discount_amount,
                  total, voucher_id, voucher_code,
-                 payment_method, payment_status, status)
+                 payment_method, shipping_method,
+                 payment_status, status)
                 VALUES
-                (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                  'unpaid', 'pending')"
             );
 
             $stmt->bind_param(
-                'sissssiiiiiss',
+                'sissssiiiiisss',
                 $orderCode,
                 $userId,
                 $name,
@@ -184,7 +211,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $total,
                 $voucherId,
                 $voucherCode,
-                $paymentMethod
+                $paymentMethod,
+                $shipMethod
             );
 
             $stmt->execute();
@@ -196,23 +224,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             // Luu tung san pham cua don hang
             $detail = $conn->prepare(
                 "INSERT INTO order_items
-                (order_id, product_id, seller_id,
+                (order_id, product_id, variant_id, seller_id,
                  product_name, sku, image,
                  price, quantity, line_total)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
-            );
-
-            // Cap nhat ton kho
-            $stock = $conn->prepare(
-                "UPDATE products
-                 SET stock = stock - ?
-                 WHERE id = ?
-                 AND stock >= ?"
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             );
 
             foreach ($quote['items'] as $item) {
 
                 $productId = (int) $item['product_id'];
+                $variantId = (int) $item['variant_id'];
                 $sellerId = $item['seller_id'];
                 $productName = $item['name'];
                 $sku = $item['sku'];
@@ -222,9 +243,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $lineTotal = $item['line_total'];
 
                 $detail->bind_param(
-                    'iiisssiii',
+                    'iiiisssiii',
                     $orderId,
                     $productId,
+                    $variantId,
                     $sellerId,
                     $productName,
                     $sku,
@@ -236,22 +258,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 $detail->execute();
 
-                $stock->bind_param(
-                    'iii', $qty, $productId, $qty
+                // Tru ton kho, tu bao loi neu khong du
+                changeStock(
+                    $productId, $variantId, -$qty, 'Đơn ' . $orderCode
                 );
-
-                $stock->execute();
-
-                if ($stock->affected_rows !== 1) {
-
-                    throw new DomainException(
-                        'Sản phẩm không đủ tồn kho.'
-                    );
-                }
             }
 
+            // Moi cua hang xu ly phan don cua minh
+            dbRun(
+                "INSERT INTO order_fulfilments (order_id, seller_id)
+                 SELECT DISTINCT order_id, COALESCE(seller_id, 0)
+                 FROM order_items WHERE order_id = ?",
+                [(int) $orderId]
+            );
+
             $detail->close();
-            $stock->close();
 
             // Tang luot su dung voucher
             if ($voucherId !== null) {
@@ -305,7 +326,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($paymentMethod === 'online') {
 
                 redirect(
-                    'thanhtoan.php?id=' . $orderId
+                    'frontend/thanh_toan/thanhtoan.php?id=' . $orderId
                 );
 
             }
@@ -315,7 +336,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 . $orderCode
             );
 
-            redirect('donhang.php?id=' . $orderId);
+            redirect('frontend/shopping/donhang.php?id=' . $orderId);
 
         } catch (DomainException $ex) {
 
@@ -346,7 +367,7 @@ $signature = '';
 
 try {
 
-    $quote = checkoutQuote($userId, $code);
+    $quote = checkoutQuote($userId, $code, false, $shipMethod);
 
     $signature = checkoutSignature($quote);
 
@@ -360,21 +381,21 @@ try {
 
     // Neu voucher sai, van hien thi gio hang
     try {
-        $quote = checkoutQuote($userId);
+        $quote = checkoutQuote($userId, '', false, $shipMethod);
     } catch (DomainException $cartError) {
         $quote = null;
         $error = $cartError->getMessage();
     }
 }
 
-require 'header.php';
+require __DIR__ . '/../giao_dien_chung/header.php';
 ?>
 
 <main class="container shopping-page">
 
     <div class="breadcrumb">
         <a href="<?= url() ?>">Trang chủ</a>
-        / <a href="<?= url('giohang.php') ?>">Giỏ hàng</a>
+        / <a href="<?= url('frontend/shopping/giohang.php') ?>">Giỏ hàng</a>
         / Đặt hàng
     </div>
 
@@ -416,7 +437,7 @@ require 'header.php';
             <p>Vui lòng kiểm tra lại giỏ hàng.</p>
 
             <a class="btn btn-primary"
-               href="<?= url('giohang.php') ?>">
+               href="<?= url('frontend/shopping/giohang.php') ?>">
                 Quay lại giỏ hàng
             </a>
 
@@ -442,6 +463,30 @@ require 'header.php';
                         <i class="fa-solid fa-location-dot"></i>
                         Thông tin nhận hàng
                     </h2>
+
+                    <?php if ($addresses): ?>
+
+                        <div class="form-group">
+
+                            <label for="savedAddress">Địa chỉ đã lưu</label>
+
+                            <select id="savedAddress">
+
+                                <?php foreach ($addresses as $a): ?>
+
+                                    <option data-name="<?= e($a['receiver_name']) ?>"
+                                            data-phone="<?= e($a['phone']) ?>"
+                                            data-address="<?= e($a['address']) ?>">
+                                        <?= e($a['receiver_name'] . ' – ' . $a['address']) ?>
+                                    </option>
+
+                                <?php endforeach; ?>
+
+                            </select>
+
+                        </div>
+
+                    <?php endif; ?>
 
                     <div class="form-group">
                         <label>Họ và tên người nhận</label>
@@ -479,9 +524,45 @@ require 'header.php';
                 <section class="checkout-panel">
 
                     <h2>
+                        <i class="fa-solid fa-truck"></i>
+                        Phương thức vận chuyển
+                    </h2>
+
+                    <?php foreach (shippingOptions() as $key => [$label, $fee]): ?>
+
+                        <label class="payment-option">
+
+                            <input type="radio"
+                                   name="shipping_method"
+                                   value="<?= e($key) ?>"
+                                   <?= $shipMethod === $key ? 'checked' : '' ?>>
+
+                            <i class="fa-solid <?= $key === 'express'
+                                ? 'fa-bolt' : 'fa-truck' ?>"></i>
+
+                            <div>
+                                <strong><?= e($label) ?></strong>
+                                <small>
+                                    <?= money(shippingFee(
+                                        $quote['subtotal'], $key
+                                    )) ?>
+                                </small>
+                            </div>
+
+                        </label>
+
+                    <?php endforeach; ?>
+
+                </section>
+
+                <section class="checkout-panel">
+
+                    <h2>
                         <i class="fa-solid fa-wallet"></i>
                         Phương thức thanh toán
                     </h2>
+
+                    <?php if (in_array('cod', $payMethods, true)): ?>
 
                     <label class="payment-option">
 
@@ -499,6 +580,10 @@ require 'header.php';
                         </div>
 
                     </label>
+
+                    <?php endif; ?>
+
+                    <?php if (in_array('online', $payMethods, true)): ?>
 
                     <label class="payment-option">
 
@@ -519,6 +604,8 @@ require 'header.php';
                         </div>
 
                     </label>
+
+                    <?php endif; ?>
 
                 </section>
 
@@ -557,6 +644,7 @@ require 'header.php';
                     <input name="voucher_code"
                            value="<?= e($code) ?>"
                            maxlength="50"
+                           list="savedVouchers"
                            aria-label="Mã giảm giá"
                            placeholder="Nhập mã giảm giá">
 
@@ -569,6 +657,23 @@ require 'header.php';
                     </button>
 
                 </div>
+
+                <datalist id="savedVouchers">
+                    <?php foreach (dbAll(
+                        "SELECT v.code FROM voucher_saves vs
+                         JOIN vouchers v ON v.id = vs.voucher_id
+                         WHERE vs.user_id = ? AND v.status = 1
+                         AND CURDATE() BETWEEN v.start_date AND v.end_date
+                         AND v.used_count < v.usage_limit",
+                        [$userId]
+                    ) as $v): ?>
+                        <option value="<?= e($v['code']) ?>"></option>
+                    <?php endforeach; ?>
+                </datalist>
+
+                <a class="voucher-link" href="<?= url('frontend/shopping/voucher.php') ?>">
+                    Xem voucher của tôi
+                </a>
 
                 <?php if ($quote['voucher_code']): ?>
 
@@ -623,4 +728,34 @@ require 'header.php';
 
 </main>
 
-<?php require 'footer.php'; ?>
+<script>
+(function () {
+
+    const saved = document.getElementById('savedAddress');
+
+    if (saved) {
+        saved.addEventListener('change', function () {
+
+            const data = saved.selectedOptions[0].dataset;
+            const form = saved.form;
+
+            form.receiver_name.value = data.name;
+            form.receiver_phone.value = data.phone;
+            form.receiver_address.value = data.address;
+        });
+    }
+
+    // Doi cach giao hang thi tinh lai tong tien o may chu
+    document.querySelectorAll('[name="shipping_method"]')
+        .forEach(function (radio) {
+            radio.addEventListener('change', function () {
+                radio.form.requestSubmit(
+                    radio.form.querySelector('[value="preview"]')
+                );
+            });
+        });
+
+})();
+</script>
+
+<?php require __DIR__ . '/../giao_dien_chung/footer.php'; ?>

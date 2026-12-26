@@ -1,7 +1,6 @@
-
 <?php
 
-require_once __DIR__ . '/functions.php';
+require_once __DIR__ . '/../../backend/xu_ly_chung/functions.php';
 
 $user = requireRole('customer');
 
@@ -28,14 +27,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!$productId ||
         !in_array($action, ['add', 'remove'], true)) {
 
-        http_response_code(400);
-
-        exit('Yêu cầu không hợp lệ.');
+        abortPage(400, 'Yêu cầu không hợp lệ.');
     }
 
     $returnPage = postText('return') === 'detail'
-        ? 'chitiet.php?id=' . $productId
-        : 'yeuthich.php';
+        ? 'frontend/products/chitiet.php?id=' . $productId
+        : 'frontend/products/yeuthich.php';
 
     try {
 
@@ -47,8 +44,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                  JOIN categories c
                     ON c.id = p.category_id
                  WHERE p.id = ?
-                 AND p.status = 1
-                 AND c.status = 1"
+                 AND " . visibleSql()
             );
 
             $stmt->bind_param('i', $productId);
@@ -67,7 +63,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     true
                 );
 
-                redirect('yeuthich.php');
+                redirect('frontend/products/yeuthich.php');
             }
 
             // Them san pham, khong tao ban ghi trung
@@ -129,7 +125,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $stmt = $conn->prepare(
     "SELECT p.*,
             c.name AS category_name,
-            c.status AS category_status
+            " . visibleSql() . " AS category_status
      FROM favorites f
      JOIN products p ON p.id = f.product_id
      JOIN categories c ON c.id = p.category_id
@@ -148,7 +144,7 @@ $stmt->close();
 
 $message = takeShopMessage();
 
-require 'header.php';
+require __DIR__ . '/../giao_dien_chung/header.php';
 
 ?>
 
@@ -345,7 +341,7 @@ require 'header.php';
                         <?php if ($available && $p['stock'] > 0): ?>
 
                             <form method="POST"
-                                  action="<?= url('giohang.php') ?>">
+                                  action="<?= url('frontend/shopping/giohang.php') ?>">
 
                                 <input type="hidden"
                                        name="csrf_token"
@@ -380,7 +376,7 @@ require 'header.php';
 
                             <a class="favorite-detail"
                                href="<?= url(
-                                   'chitiet.php?id=' . $p['id']
+                                   'frontend/products/chitiet.php?id=' . $p['id']
                                ) ?>">
 
                                 Xem chi tiết →
@@ -401,4 +397,4 @@ require 'header.php';
 
 </main>
 
-<?php require 'footer.php'; ?>
+<?php require __DIR__ . '/../giao_dien_chung/footer.php'; ?>

@@ -1,7 +1,6 @@
-
 <?php
 
-require_once __DIR__ . '/functions.php';
+require_once __DIR__ . '/../../backend/xu_ly_chung/functions.php';
 
 // Lấy ID sản phẩm từ URL
 $id = filter_input(
@@ -11,8 +10,7 @@ $id = filter_input(
 );
 
 if (!$id || $id < 1) {
-    http_response_code(404);
-    exit('Sản phẩm không tồn tại.');
+    abortPage(404, 'Sản phẩm không tồn tại.');
 }
 
 // Truy vấn sản phẩm theo ID
@@ -21,8 +19,7 @@ $stmt = $conn->prepare(
      FROM products p
      JOIN categories c ON p.category_id = c.id
      WHERE p.id = ?
-     AND p.status = 1
-     AND c.status = 1"
+     AND " . visibleSql()
 );
 
 $stmt->bind_param('i', $id);
@@ -34,11 +31,30 @@ $product = $stmt->get_result()->fetch_assoc();
 $stmt->close();
 
 if (!$product) {
-    http_response_code(404);
-    exit('Không tìm thấy sản phẩm.');
+    abortPage(404, 'Không tìm thấy sản phẩm.');
 }
 
 $pageTitle = $product['name'];
+
+$variants = variantsOf($product['id']);
+
+$shop = $product['seller_id'] !== null
+    ? shopOf($product['seller_id'])
+    : null;
+
+$rating = dbRow(
+    "SELECT COUNT(*) AS total, AVG(rating) AS average
+     FROM reviews WHERE product_id = ? AND status = 'visible'",
+    [(int) $product['id']]
+);
+
+$reviews = dbAll(
+    "SELECT r.*, u.fullname FROM reviews r
+     JOIN users u ON u.id = r.user_id
+     WHERE r.product_id = ? AND r.status = 'visible'
+     ORDER BY r.id DESC LIMIT 50",
+    [(int) $product['id']]
+);
 
 $image = productImage($product['image']);
 
@@ -65,7 +81,7 @@ if ($customer) {
 
 $message = takeShopMessage();
 
-require 'header.php';
+require __DIR__ . '/../giao_dien_chung/header.php';
 
 ?>
 
@@ -141,6 +157,33 @@ require 'header.php';
 
                 Mã sản phẩm:
                 <?= e($product['sku']) ?>
+
+            </div>
+
+            <div class="detail-meta">
+
+                <?php if ((int) $rating['total'] > 0): ?>
+
+                    <a href="#reviews">
+                        <?= stars($rating['average']) ?>
+                        <?= number_format((float) $rating['average'], 1, ',', '.') ?>
+                        (<?= (int) $rating['total'] ?> đánh giá)
+                    </a>
+
+                <?php else: ?>
+
+                    <span>Chưa có đánh giá</span>
+
+                <?php endif; ?>
+
+                <?php if ($shop): ?>
+
+                    <a href="<?= url('frontend/products/cuahang.php?id=' . $shop['seller_id']) ?>">
+                        <i class="fa-solid fa-store"></i>
+                        <?= e($shop['name']) ?>
+                    </a>
+
+                <?php endif; ?>
 
             </div>
 
@@ -220,7 +263,7 @@ require 'header.php';
         <?php if ($product['stock'] > 0): ?>
 
             <form method="POST"
-                  action="<?= url('giohang.php') ?>"
+                  action="<?= url('frontend/shopping/giohang.php') ?>"
                   class="purchase-form">
 
                 <input type="hidden"
@@ -230,6 +273,34 @@ require 'header.php';
                 <input type="hidden"
                        name="product_id"
                        value="<?= (int) $product['id'] ?>">
+
+                <?php if ($variants): ?>
+
+                    <fieldset class="variant-list">
+
+                        <legend>Phân loại</legend>
+
+                        <?php foreach ($variants as $v): ?>
+
+                            <label>
+                                <input type="radio"
+                                       name="variant_id"
+                                       value="<?= (int) $v['id'] ?>"
+                                       required
+                                       <?= $v['stock'] > 0 ? '' : 'disabled' ?>>
+                                <span>
+                                    <?= e($v['name']) ?>
+                                    <small><?= $v['stock'] > 0
+                                        ? 'còn ' . (int) $v['stock']
+                                        : 'hết hàng' ?></small>
+                                </span>
+                            </label>
+
+                        <?php endforeach; ?>
+
+                    </fieldset>
+
+                <?php endif; ?>
 
                 <div class="purchase-quantity">
 
@@ -289,7 +360,7 @@ require 'header.php';
 
                     <button type="submit"
                             name="action"
-                            value="buy"
+                            value="add"
                             class="btn btn-cart">
 
                         <i class="fa-solid fa-cart-plus"></i>
@@ -300,7 +371,7 @@ require 'header.php';
 
                     <button type="submit"
                             name="action"
-                            value="add"
+                            value="buy"
                             class="btn btn-primary">
 
                         Mua ngay
@@ -325,7 +396,7 @@ require 'header.php';
 
         <!-- Nut yeu thich -->
         <form method="POST"
-              action="<?= url('yeuthich.php') ?>">
+              action="<?= url('frontend/products/yeuthich.php') ?>">
 
             <input type="hidden"
                    name="csrf_token"
@@ -369,7 +440,7 @@ require 'header.php';
         </div>
 
         <a class="btn btn-primary"
-           href="<?= url('login.php') ?>">
+           href="<?= url('frontend/dang_nhap/login.php') ?>">
 
             <i class="fa-regular fa-user"></i>
 
@@ -404,6 +475,65 @@ require 'header.php';
 
     </section>
 
+    <!-- DANH GIA SAN PHAM -->
+    <section class="section" id="reviews">
+
+        <div class="section-heading">
+
+            <h2>Đánh giá từ khách hàng</h2>
+
+            <?php if ($customer): ?>
+                <a href="<?= url('frontend/products/danhgia.php') ?>">Viết đánh giá</a>
+            <?php endif; ?>
+
+        </div>
+
+        <?php if (!$reviews): ?>
+            <p>Sản phẩm chưa có đánh giá nào.</p>
+        <?php endif; ?>
+
+        <?php foreach ($reviews as $r): ?>
+
+            <article class="review">
+
+                <strong><?= e($r['fullname']) ?></strong>
+                <?= stars($r['rating']) ?>
+                <small><?= e(substr($r['created_at'], 0, 10)) ?></small>
+
+                <p><?= nl2br(e($r['comment'])) ?></p>
+
+                <?php if ($r['reply']): ?>
+                    <blockquote>
+                        <strong>Phản hồi của người bán</strong>
+                        <?= nl2br(e($r['reply'])) ?>
+                    </blockquote>
+                <?php endif; ?>
+
+                <?php if ($buyer && (int) $r['user_id'] !== (int) $buyer['id']
+                    && $customer): ?>
+
+                    <details>
+                        <summary>Báo cáo đánh giá này</summary>
+
+                        <form method="POST" action="<?= url('frontend/products/danhgia.php') ?>">
+                            <?= csrfField() ?>
+                            <input type="hidden" name="review_id"
+                                   value="<?= (int) $r['id'] ?>">
+                            <input name="reason" maxlength="500" required
+                                   placeholder="Lý do báo cáo">
+                            <button class="btn btn-outline"
+                                    name="action" value="report">Gửi báo cáo</button>
+                        </form>
+                    </details>
+
+                <?php endif; ?>
+
+            </article>
+
+        <?php endforeach; ?>
+
+    </section>
+
 </main>
 
-<?php require 'footer.php'; ?>
+<?php require __DIR__ . '/../giao_dien_chung/footer.php'; ?>

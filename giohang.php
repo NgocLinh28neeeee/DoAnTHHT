@@ -1,6 +1,6 @@
 <?php
 
-require_once __DIR__ . '/functions.php';
+require_once __DIR__ . '/../../backend/xu_ly_chung/functions.php';
 
 // Chi khach hang duoc mua sam
 $user = requireRole('customer');
@@ -31,6 +31,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         ['options' => ['min_range' => 1]]
     );
 
+    // Phan loai (mau sac, kich thuoc), 0 = khong co
+    $variantId = postInt('variant_id');
+
     if (
         !$productId ||
         !in_array(
@@ -42,7 +45,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         shopMessage('Yêu cầu không hợp lệ.', true);
 
-        redirect('giohang.php');
+        redirect('frontend/shopping/giohang.php');
     }
 
     try {
@@ -72,13 +75,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $stmt = $conn->prepare(
                 "DELETE FROM cart_items
                  WHERE user_id = ?
-                 AND product_id = ?"
+                 AND product_id = ?
+                 AND variant_id = ?"
             );
 
             $stmt->bind_param(
-                'ii',
+                'iii',
                 $userId,
-                $productId
+                $productId,
+                $variantId
             );
 
             $stmt->execute();
@@ -91,7 +96,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'Đã xóa sản phẩm khỏi giỏ hàng.'
             );
 
-            redirect('giohang.php');
+            redirect('frontend/shopping/giohang.php');
         }
 
         // =========================================
@@ -108,9 +113,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
              WHERE p.id = ?
 
-             AND p.status = 1
-
-             AND c.status = 1
+             AND " . visibleSql() . "
 
              FOR UPDATE"
         );
@@ -131,6 +134,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             );
         }
 
+        // Lay ton kho theo phan loai khach chon
+        $variants = variantsOf($productId);
+
+        if ($variants) {
+
+            $stockByVariant = array_column($variants, 'stock', 'id');
+
+            if (!isset($stockByVariant[$variantId])) {
+
+                $conn->rollback();
+
+                shopMessage('Vui lòng chọn phân loại sản phẩm.', true);
+
+                redirect('frontend/products/chitiet.php?id=' . $productId);
+            }
+
+            $product['stock'] = $stockByVariant[$variantId];
+
+        } else {
+
+            $variantId = 0;
+        }
+
         // =========================================
         // 1.3. LAY SO LUONG TRONG GIO HANG
         // =========================================
@@ -142,13 +168,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
              WHERE user_id = ?
 
-             AND product_id = ?"
+             AND product_id = ?
+
+             AND variant_id = ?"
         );
 
         $stmt->bind_param(
-            'ii',
+            'iii',
             $userId,
-            $productId
+            $productId,
+            $variantId
         );
 
         $stmt->execute();
@@ -268,14 +297,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                  WHERE user_id = ?
 
-                 AND product_id = ?"
+                 AND product_id = ?
+
+                 AND variant_id = ?"
             );
 
             $stmt->bind_param(
-                'iii',
+                'iiii',
                 $quantity,
                 $userId,
-                $productId
+                $productId,
+                $variantId
             );
 
         } else {
@@ -287,16 +319,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                  (
                     user_id,
                     product_id,
+                    variant_id,
                     quantity
                  )
 
-                 VALUES (?, ?, ?)"
+                 VALUES (?, ?, ?, ?)"
             );
 
             $stmt->bind_param(
-                'iii',
+                'iiii',
                 $userId,
                 $productId,
+                $variantId,
                 $quantity
             );
         }
@@ -313,7 +347,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         if ($buyNow) {
 
-            redirect('dathang.php');
+            redirect('frontend/shopping/dathang.php');
         }
 
         shopMessage(
@@ -322,7 +356,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 : 'Đã cập nhật số lượng.'
         );
 
-        redirect('giohang.php');
+        redirect('frontend/shopping/giohang.php');
 
     } catch (DomainException $ex) {
 
@@ -333,7 +367,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             true
         );
 
-        redirect('giohang.php');
+        redirect('frontend/shopping/giohang.php');
 
     } catch (mysqli_sql_exception $ex) {
 
@@ -346,7 +380,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             true
         );
 
-        redirect('giohang.php');
+        redirect('frontend/shopping/giohang.php');
     }
 }
 
@@ -358,6 +392,10 @@ $stmt = $conn->prepare(
     "SELECT
 
         ci.product_id,
+
+        ci.variant_id,
+
+        v.name AS variant_name,
 
         ci.quantity,
 
@@ -371,13 +409,15 @@ $stmt = $conn->prepare(
 
         p.image,
 
-        p.stock,
+        IF(ci.variant_id > 0, COALESCE(v.stock, 0),
+            IF(EXISTS (SELECT 1 FROM product_variants pv
+                WHERE pv.product_id = p.id), 0, p.stock)) AS stock,
 
-        p.status,
+        " . visibleSql() . " AS status,
 
         c.name AS category_name,
 
-        c.status AS category_status
+        1 AS category_status
 
      FROM cart_items ci
 
@@ -386,6 +426,9 @@ $stmt = $conn->prepare(
 
      JOIN categories c
         ON p.category_id = c.id
+
+     LEFT JOIN product_variants v
+        ON v.id = ci.variant_id AND v.product_id = p.id
 
      WHERE ci.user_id = ?
 
@@ -455,7 +498,7 @@ $message = takeShopMessage();
 
 // Goi Header
 
-require __DIR__ . '/header.php';
+require __DIR__ . '/../giao_dien_chung/header.php';
 
 ?>
 
@@ -640,7 +683,7 @@ require __DIR__ . '/header.php';
                     );
 
                     $productUrl = url(
-                        'chitiet.php?id='
+                        'frontend/products/chitiet.php?id='
                         . $item['product_id']
                     );
 
@@ -711,6 +754,10 @@ require __DIR__ . '/header.php';
 
                                 Mã: <?= e($item['sku']) ?>
 
+                                <?php if ($item['variant_name'] !== null): ?>
+                                    | Phân loại: <?= e($item['variant_name']) ?>
+                                <?php endif; ?>
+
                             </small>
 
                             <!-- DON GIA -->
@@ -765,6 +812,11 @@ require __DIR__ . '/header.php';
                                     name="product_id"
 
                                     value="<?= (int) $item['product_id'] ?>">
+
+                                <input
+                                    type="hidden"
+                                    name="variant_id"
+                                    value="<?= (int) $item['variant_id'] ?>">
 
                                 <?php if ($canUpdate): ?>
 
@@ -1002,7 +1054,7 @@ require __DIR__ . '/header.php';
 
                         class="btn btn-primary checkout-button"
 
-                        href="<?= url('dathang.php') ?>">
+                        href="<?= url('frontend/shopping/dathang.php') ?>">
 
                         Tiến hành đặt hàng
 
@@ -1163,4 +1215,4 @@ document.querySelectorAll('.cart-item-form')
 
 <!-- GOI FOOTER -->
 
-<?php require __DIR__ . '/footer.php'; ?>
+<?php require __DIR__ . '/../giao_dien_chung/footer.php'; ?>

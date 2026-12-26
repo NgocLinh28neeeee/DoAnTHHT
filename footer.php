@@ -1,4 +1,3 @@
-
 <footer class="footer">
 
     <div class="container footer-grid">
@@ -66,6 +65,16 @@
                 Đồ án tích hợp hệ thống
             </p>
 
+            <?php foreach (['site_address', 'site_phone', 'site_email'] as $key): ?>
+                <?php if (setting($key) !== ''): ?>
+                    <p><?= e(setting($key)) ?></p>
+                <?php endif; ?>
+            <?php endforeach; ?>
+
+            <a href="<?= url('frontend/shopping/chinhsach.php') ?>">
+                Chính sách bán hàng
+            </a>
+
         </div>
 
     </div>
@@ -94,7 +103,7 @@
 
 </button>
 
-<script src="<?= url('js/main.js') ?>" defer></script>
+<script src="<?= url('frontend/js/main.js') ?>" defer></script>
 
 </body>
 </html>

@@ -2,262 +2,271 @@
 
 require_once __DIR__ . '/../../backend/xu_ly_chung/functions.php';
 
-// Xu ly huy don, doi tra, hoan tien va ho tro thanh toan
-$admin = requireRole('admin');
-$adminId = (int) $admin['id'];
-$refundId = 0;
+// Khach hang gui va theo doi yeu cau huy, doi tra, ho tro thanh toan
+$user = requireRole('customer');
+$userId = (int) $user['id'];
 
-handlePost(function ($action) use ($adminId, &$refundId) {
+handlePost(function ($action) use ($userId) {
 
-    $request = dbRow(
-        "SELECT * FROM support_requests WHERE id = ? FOR UPDATE", [postInt('request_id')]
+    if ($action !== 'create') {
+        return null;
+    }
+
+    $type = postText('type');
+    $reason = postText('reason');
+    $sellerId = postInt('seller_id');
+
+    if (mb_strlen($reason) < 10 || mb_strlen($reason) > 1000) {
+        throw new DomainException('Lý do phải từ 10 đến 1000 ký tự.');
+    }
+
+    // Kiem tra quyen so huu: don phai thuoc tai khoan nay
+    $order = dbRow(
+        "SELECT * FROM orders WHERE id = ? AND user_id = ? FOR UPDATE",
+        [postInt('order_id'), $userId]
     );
 
-    if (!$request) {
-        throw new DomainException('Yêu cầu không tồn tại.');
+    if (!$order) {
+        throw new DomainException('Không tìm thấy đơn hàng của bạn.');
     }
 
-    $id = (int) $request['id'];
-    $note = mb_substr(postText('admin_note'), 0, 500);
-    $order = dbRow("SELECT * FROM orders WHERE id = ? FOR UPDATE", [(int) $request['order_id']]);
+    $orderId = (int) $order['id'];
 
-    // ---- Gui lai lenh hoan tien toi cong thanh toan ----
+    $parts = dbAll(
+        "SELECT seller_id, status, updated_at FROM order_fulfilments
+         WHERE order_id = ?",
+        [$orderId]
+    );
 
-    if ($action === 'refund' && $request['status'] === 'approved' &&
-        $order['payment_method'] === 'online') {
-
-        $refundId = $id;
-
-        return 'Đã gửi lệnh hoàn tiền tới cổng thanh toán.';
+    if ($sellerId > 0 && !in_array(
+        $sellerId,
+        array_map('intval', array_column($parts, 'seller_id')),
+        true
+    )) {
+        throw new DomainException('Cửa hàng không thuộc đơn hàng này.');
     }
 
-    // ---- Don COD: ghi nhan chung tu chuyen khoan ----
+    if ($type === 'cancel') {
 
-    if ($action === 'manual_refund' && $request['status'] === 'approved' &&
-        $order['payment_method'] === 'cod') {
+        $sellerId = 0;
 
-        $reference = postText('refund_ref');
-
-        if (!preg_match('/^[A-Za-z0-9_-]{4,100}$/', $reference)) {
-            throw new DomainException('Nhập mã giao dịch chuyển khoản (chữ, số, gạch ngang).');
-        }
-
-        dbRun(
-            "UPDATE support_requests SET status = 'refunded', refund_ref = ?,
-                refunded_at = NOW(), handled_by = ? WHERE id = ?",
-            [$reference, $adminId, $id]
+        $sent = array_intersect(
+            array_column($parts, 'status'),
+            ['shipping', 'completed']
         );
 
-        audit('refund_manual', 'request#' . $id,
-            $order['order_code'] . ' ' . money($request['refund_amount']) . ' ' . $reference);
-
-        return 'Đã ghi nhận hoàn tiền.';
-    }
-
-    if ($request['status'] !== 'pending' || !in_array($action, ['approve', 'reject'], true)) {
-        throw new DomainException('Yêu cầu đã được xử lý.');
-    }
-
-    if ($note === '') {
-        throw new DomainException('Vui lòng nhập phản hồi cho khách hàng.');
-    }
-
-    $status = 'rejected';
-
-    if ($action === 'approve') {
-
-        $paid = $order['payment_status'] === 'paid';
-
-        if ($request['type'] === 'payment') {
-
-            $status = 'resolved';
-
-        } elseif ($request['type'] === 'cancel') {
-
-            $sent = dbVal(
-                "SELECT COUNT(*) FROM order_fulfilments WHERE order_id = ?
-                 AND status IN ('shipping', 'completed')", [(int) $order['id']]
-            );
-
-            if (!in_array($order['status'], ['pending', 'confirmed'], true) || (int) $sent > 0 ||
-                ($order['payment_method'] === 'online' && !$paid)) {
-                throw new DomainException('Đơn không còn đủ điều kiện hủy.');
-            }
-
-            restoreOrder($order, 'Hoàn kho đơn');
-            dbRun("UPDATE orders SET status = 'cancelled' WHERE id = ?", [(int) $order['id']]);
-
-            $status = $paid ? 'approved' : 'resolved';
-
-        } else {
-
-            if (!$paid) {
-                throw new DomainException(
-                    'Đơn chưa ghi nhận thu tiền. Hãy xác nhận đã thu tiền COD trong đơn trước.'
-                );
-            }
-
-            $moving = dbVal(
-                "SELECT COUNT(*) FROM order_fulfilments
-                 WHERE order_id = ? AND (? = 0 OR seller_id = ?)
-                 AND status <> 'completed'",
-                [(int) $order['id'], (int) $request['seller_id'], (int) $request['seller_id']]
-            );
-
-            if ($order['status'] === 'cancelled' || (int) $moving > 0) {
-                throw new DomainException('Chỉ đổi trả hàng đã giao tới khách.');
-            }
-
-            // Khach da tra hang tuc la da nhan: dong phan don nay lai
-            markReceived(
-                $order['id'],
-                (int) $request['seller_id'] ?: null
-            );
-            syncOrderStatus($order['id']);
-
-            $status = 'approved';
-
-            // Nhan lai hang con ban duoc thi nhap lai kho
-            if (postText('restock') === '1') {
-                foreach (dbAll(
-                    "SELECT * FROM order_items WHERE order_id = ? AND (? = 0 OR seller_id = ?)",
-                    [(int) $order['id'], (int) $request['seller_id'], (int) $request['seller_id']]
-                ) as $item) {
-                    changeStock($item['product_id'], $item['variant_id'],
-                        (int) $item['quantity'], 'Khách trả hàng ' . $order['order_code']);
-                }
-            }
+        if (!in_array($order['status'], ['pending', 'confirmed'], true) || $sent) {
+            throw new DomainException('Đơn đã giao đi, không thể yêu cầu hủy.');
         }
+
+        if ($order['payment_method'] === 'online' &&
+            $order['payment_status'] !== 'paid') {
+            throw new DomainException(
+                'Đơn chưa thanh toán: hãy hủy ngay tại trang thanh toán.'
+            );
+        }
+
+    } elseif ($type === 'return') {
+
+        $days = (int) setting('return_days', '7');
+
+        // Cua hang da giao den noi (khach chua can bam nhan) la duoc doi tra
+        $inTime = dbVal(
+            "SELECT MIN(status = 'completed') = 1
+                AND MAX(updated_at) >= NOW() - INTERVAL ? DAY
+             FROM order_fulfilments
+             WHERE order_id = ? AND (? = 0 OR seller_id = ?)",
+            [$days, $orderId, $sellerId, $sellerId]
+        );
+
+        if ($order['status'] === 'cancelled' || !$inTime) {
+            throw new DomainException(
+                'Chỉ đổi trả hàng đã giao trong vòng ' . $days . ' ngày.'
+            );
+        }
+
+    } elseif ($type === 'payment') {
+
+        $sellerId = 0;
+
+        if ($order['payment_method'] !== 'online') {
+            throw new DomainException('Đơn này không thanh toán trực tuyến.');
+        }
+
+    } else {
+
+        return null;
+    }
+
+    $open = dbVal(
+        "SELECT COUNT(*) FROM support_requests
+         WHERE order_id = ? AND (
+            (type = ? AND status = 'pending')
+            OR (? <> 'payment' AND status IN ('approved', 'refunded')
+                AND (seller_id = 0 OR ? = 0 OR seller_id = ?)))",
+        [$orderId, $type, $type, $sellerId, $sellerId]
+    );
+
+    if ((int) $open > 0) {
+        throw new DomainException('Đơn này đã có yêu cầu đang hoặc đã xử lý.');
     }
 
     dbRun(
-        "UPDATE support_requests SET status = ?, admin_note = ?, handled_by = ? WHERE id = ?",
-        [$status, $note, $adminId, $id]
+        "INSERT INTO support_requests
+            (order_id, user_id, seller_id, type, reason, refund_amount)
+         VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            $orderId, $userId, $sellerId, $type, $reason,
+            $type === 'payment' ? 0 : refundAmount($order, $sellerId)
+        ]
     );
 
-    audit('request_' . $action, 'request#' . $id,
-        $order['order_code'] . ' ' . $request['type'] . ': ' . $note);
+    return 'Đã gửi yêu cầu. Chúng tôi sẽ phản hồi tại trang này.';
 
-    if ($status === 'approved' && $order['payment_method'] === 'online') {
+}, 'frontend/shopping/yeucau.php');
 
-        $refundId = $id;
+// Don hang duoc chon san
+$order = null;
 
-        return 'Đã duyệt và gửi lệnh hoàn tiền tới cổng thanh toán.';
+if (getInt('order') > 0) {
+
+    $order = dbRow(
+        "SELECT * FROM orders WHERE id = ? AND user_id = ?",
+        [getInt('order'), $userId]
+    );
+
+    if (!$order) {
+        abortPage(404, 'Không tìm thấy đơn hàng.');
     }
-
-    return $status === 'approved'
-        ? 'Đã duyệt. Hãy chuyển khoản cho khách rồi nhập mã giao dịch.'
-        : 'Đã xử lý yêu cầu.';
-
-}, function () use (&$refundId) {
-
-    // Goi cong thanh toan sau khi da luu, trang thai chi doi khi webhook xac nhan
-    if ($refundId > 0 && !($_SESSION['shop_message']['error'] ?? true)) {
-        try {
-            sendRefund($refundId);
-            shopMessage('Cổng thanh toán đã xác nhận hoàn tiền.');
-        } catch (Throwable $ex) {
-            error_log($ex->getMessage());
-            shopMessage('Đã duyệt nhưng cổng thanh toán chưa phản hồi. Bấm "Gửi lệnh hoàn tiền" để thử lại.', true);
-        }
-    }
-
-    return 'frontend/admin/yeucau.php';
-});
-
-$statuses = ['pending', 'approved', 'refunded', 'resolved', 'rejected'];
-$status = in_array(getStr('status'), $statuses, true) ? getStr('status') : '';
+}
 
 [$requests, $hasNext] = paginate(
-    "SELECT r.*, o.order_code, o.payment_method, o.payment_status,
-            o.status AS order_status, u.fullname,
-            COALESCE(s.name, 'Toàn bộ đơn') AS shop_name
-     FROM support_requests r JOIN orders o ON o.id = r.order_id
-     JOIN users u ON u.id = r.user_id LEFT JOIN shops s ON s.seller_id = r.seller_id
-     WHERE (? = '' OR r.status = ?) AND o.order_code LIKE ?
-     ORDER BY FIELD(r.status, 'pending', 'approved') DESC, r.id DESC",
-    [$status, $status, '%' . getStr('q') . '%']
+    "SELECT r.*, o.order_code, COALESCE(s.name, 'Toàn bộ đơn') AS shop_name
+     FROM support_requests r
+     JOIN orders o ON o.id = r.order_id
+     LEFT JOIN shops s ON s.seller_id = r.seller_id
+     WHERE r.user_id = ? ORDER BY r.id DESC",
+    [$userId]
 );
 
-pageStart('Yêu cầu hỗ trợ', 'Hủy đơn, đổi trả, hoàn tiền và lỗi thanh toán.');
+pageStart(
+    'Yêu cầu hỗ trợ',
+    'Hủy đơn, đổi trả hoàn tiền và hỗ trợ thanh toán.'
+);
 ?>
 
-<form method="GET" class="order-filter">
-    <input type="search" name="q" value="<?= e(getStr('q')) ?>" placeholder="Tìm mã đơn hàng" aria-label="Tìm mã đơn">
-    <select name="status" aria-label="Trạng thái">
-        <option value="">Tất cả trạng thái</option>
-        <?php foreach ($statuses as $s): ?>
-            <option value="<?= $s ?>" <?= $status === $s ? 'selected' : '' ?>><?= e(requestStatusText($s)) ?></option>
-        <?php endforeach; ?>
-    </select>
-    <button class="btn btn-primary">Tìm kiếm</button>
-</form>
-
-<?php if (!$requests): ?>
-    <div class="shopping-empty"><h2>Không có yêu cầu nào</h2></div>
-<?php endif; ?>
-
-<?php foreach ($requests as $r): ?>
+<?php if ($order): ?>
 
     <section class="manage-panel">
 
-        <h2><?= e(requestTypeText($r['type'])) ?> – <?= e($r['order_code']) ?></h2>
+        <h2>Gửi yêu cầu cho đơn <?= e($order['order_code']) ?></h2>
 
-        <p><?= tag(requestStatusText($r['status']), $r['status'] !== 'rejected') ?>
-            <?= e($r['fullname']) ?>, <?= e($r['created_at']) ?>, <?= e($r['shop_name']) ?>.
-            Đơn: <?= e(orderStatusText($r['order_status'])) ?>,
-            <?= e(paymentStatusText($r['payment_status'])) ?>.
-            <a href="<?= url('frontend/shopping/donhang.php?id=' . $r['order_id']) ?>"><strong>Xem đơn</strong></a></p>
+        <form method="POST">
 
-        <p><?= nl2br(e($r['reason'])) ?></p>
+            <?= csrfField() ?>
 
-        <?php if ($r['refund_amount'] > 0): ?>
-            <p>Số tiền hoàn nếu đã thu: <strong><?= money($r['refund_amount']) ?></strong>
-                <?= $r['refund_ref'] ? '(' . e($r['refund_ref']) . ')' : '' ?></p>
-        <?php endif; ?>
-        <?php if ($r['seller_note']): ?><p>Người bán: <?= e($r['seller_note']) ?></p><?php endif; ?>
-        <?php if ($r['admin_note']): ?><p>Phản hồi: <?= e($r['admin_note']) ?></p><?php endif; ?>
+            <input type="hidden" name="order_id" value="<?= (int) $order['id'] ?>">
 
-        <?php if (in_array($r['status'], ['pending', 'approved'], true)): ?>
+            <div class="manage-form-grid">
 
-            <form method="POST">
-                <?= csrfField() ?>
-                <input type="hidden" name="request_id" value="<?= (int) $r['id'] ?>">
+                <div class="form-group">
+                    <label for="type">Bạn cần gì?</label>
+                    <select name="type" id="type">
+                        <?php foreach (['cancel', 'return', 'payment'] as $t): ?>
+                            <option value="<?= $t ?>"
+                                <?= getStr('type') === $t ||
+                                    ($order['status'] === 'completed' && $t === 'return'
+                                        && getStr('type') === '')
+                                    ? 'selected' : '' ?>>
+                                <?= e(requestTypeText($t)) ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
 
-                <?php if ($r['status'] === 'pending'): ?>
+                <div class="form-group">
+                    <label for="seller">Áp dụng cho</label>
+                    <select name="seller_id" id="seller">
+                        <option value="0">Toàn bộ đơn</option>
+                        <?php foreach (dbAll(
+                            "SELECT f.seller_id, s.name FROM order_fulfilments f
+                             JOIN shops s ON s.seller_id = f.seller_id
+                             WHERE f.order_id = ?",
+                            [(int) $order['id']]
+                        ) as $s): ?>
+                            <option value="<?= (int) $s['seller_id'] ?>"
+                                <?= getInt('seller') === (int) $s['seller_id']
+                                    ? 'selected' : '' ?>>
+                                Hàng của <?= e($s['name']) ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                    <small>Chọn cửa hàng chỉ dùng cho yêu cầu đổi trả.</small>
+                </div>
 
-                    <div class="form-group"><label for="n<?= (int) $r['id'] ?>">Phản hồi cho khách</label>
-                        <input name="admin_note" id="n<?= (int) $r['id'] ?>" maxlength="500" required></div>
-                    <?php if ($r['type'] === 'return'): ?>
-                        <label class="confirm-money"><input type="checkbox" name="restock" value="1">
-                            Đã nhận lại hàng còn bán được, nhập lại kho</label>
-                    <?php endif; ?>
-                    <p class="table-actions">
-                        <button class="btn btn-primary" name="action" value="approve">Duyệt</button>
-                        <button class="btn btn-danger-outline" name="action" value="reject">Từ chối</button>
-                    </p>
+                <div class="form-group full-width">
+                    <label for="reason">Lý do</label>
+                    <textarea name="reason" id="reason" rows="4"
+                              minlength="10" maxlength="1000" required></textarea>
+                </div>
 
-                <?php elseif ($r['payment_method'] === 'online'): ?>
+            </div>
 
-                    <button class="btn btn-primary" name="action" value="refund">Gửi lệnh hoàn tiền</button>
+            <button class="btn btn-primary" name="action" value="create">
+                Gửi yêu cầu
+            </button>
 
-                <?php else: ?>
-
-                    <div class="order-filter">
-                        <input name="refund_ref" maxlength="100" required placeholder="Mã giao dịch chuyển khoản" aria-label="Mã giao dịch">
-                        <button class="btn btn-primary" name="action" value="manual_refund">Đã hoàn tiền</button>
-                    </div>
-
-                <?php endif; ?>
-
-            </form>
-
-        <?php endif; ?>
+        </form>
 
     </section>
 
-<?php endforeach; ?>
+<?php else: ?>
 
-<?= pager($hasNext) ?>
+    <div class="detail-note">
+        Để gửi yêu cầu mới, mở một đơn trong
+        <a href="<?= url('frontend/shopping/donhang.php') ?>"><strong>Đơn hàng của tôi</strong></a>
+        rồi chọn “Hủy, đổi trả hoặc cần hỗ trợ”.
+    </div>
+
+<?php endif; ?>
+
+<section class="manage-panel">
+
+    <h2>Yêu cầu đã gửi</h2>
+
+    <div class="table-wrap">
+        <table class="manage-table">
+            <thead>
+                <tr><th>Đơn hàng</th><th>Yêu cầu</th><th>Lý do</th>
+                    <th>Số tiền hoàn</th><th>Trạng thái</th></tr>
+            </thead>
+            <tbody>
+            <?php foreach ($requests as $r): ?>
+                <tr>
+                    <td><a href="<?= url('frontend/shopping/donhang.php?id=' . $r['order_id']) ?>">
+                        <strong><?= e($r['order_code']) ?></strong></a>
+                        <br><small><?= e($r['created_at']) ?></small></td>
+                    <td><?= e(requestTypeText($r['type'])) ?>
+                        <br><small><?= e($r['shop_name']) ?></small></td>
+                    <td><?= e($r['reason']) ?>
+                        <?php foreach (['seller_note' => 'Người bán', 'admin_note' => 'Quản trị viên'] as $k => $who): ?>
+                            <?php if ($r[$k]): ?>
+                                <br><small><?= $who ?>: <?= e($r[$k]) ?></small>
+                            <?php endif; ?>
+                        <?php endforeach; ?></td>
+                    <td><?= $r['refund_amount'] > 0 ? money($r['refund_amount']) : 'Không' ?></td>
+                    <td><?= tag(requestStatusText($r['status']), $r['status'] !== 'rejected') ?></td>
+                </tr>
+            <?php endforeach; ?>
+            <?php if (!$requests): ?>
+                <tr><td colspan="5">Bạn chưa gửi yêu cầu nào.</td></tr>
+            <?php endif; ?>
+            </tbody>
+        </table>
+    </div>
+
+    <?= pager($hasNext) ?>
+
+</section>
 
 <?php pageEnd(); ?>

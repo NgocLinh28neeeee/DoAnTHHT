@@ -1,6 +1,6 @@
 <?php
 
-require_once __DIR__ . '/functions.php';
+require_once __DIR__ . '/../../backend/xu_ly_chung/functions.php';
 
 $pageTitle = $pageTitle ?? 'Trang chủ';
 
@@ -22,39 +22,24 @@ if ($isSeller) {
 
     $menuIcon = 'fa-store';
 
-    $menuHome = 'seller/index.php';
+    $menuHome = 'frontend/seller/index.php';
 
     $menuItems = [
 
         [
-            'seller/index.php',
+            'frontend/seller/index.php',
             'Tổng quan',
             'fa-gauge-high'
         ],
 
-        [
-            'quanlysanpham.php',
-            'Quản lý sản phẩm',
-            'fa-box'
-        ],
-
-        [
-            'seller/donhang.php',
-            'Quản lý đơn hàng',
-            'fa-receipt'
-        ],
-
-        [
-            'taikhoan.php',
-            'Tài khoản',
-            'fa-user'
-        ],
-
-        [
-            'index.php',
-            'Về cửa hàng',
-            'fa-house'
-        ]
+        ['frontend/products/quanlysanpham.php', 'Sản phẩm', 'fa-box'],
+        ['frontend/seller/donhang.php', 'Đơn hàng', 'fa-receipt'],
+        ['frontend/products/quanlysanpham.php?trang=tonkho', 'Tồn kho', 'fa-warehouse'],
+        ['frontend/seller/khuyenmai.php', 'Khuyến mãi', 'fa-ticket'],
+        ['frontend/seller/danhgia.php', 'Đánh giá', 'fa-star'],
+        ['frontend/seller/index.php?trang=thongke', 'Doanh thu', 'fa-chart-line'],
+        ['frontend/seller/cuahang.php', 'Cài đặt cửa hàng', 'fa-gear'],
+        ['index.php', 'Xem trang bán hàng', 'fa-house']
 
     ];
 
@@ -68,63 +53,29 @@ if ($isSeller) {
 
     $menuIcon = 'fa-shield-halved';
 
-    $menuHome = 'admin/index.php';
+    $menuHome = 'frontend/admin/index.php';
 
     $menuItems = [
 
         [
-            'admin/index.php',
+            'frontend/admin/index.php',
             'Tổng quan',
             'fa-gauge-high'
         ],
 
-        [
-            'quanlysanpham.php',
-            'Sản phẩm',
-            'fa-box'
-        ],
-
-        [
-            'admin/danhmuc.php',
-            'Danh mục',
-            'fa-layer-group'
-        ],
-
-        [
-            'donhang.php',
-            'Đơn hàng',
-            'fa-receipt'
-        ],
-
-        [
-            'admin/taikhoan.php',
-            'Tài khoản',
-            'fa-users'
-        ],
-
-        [
-            'admin/voucher.php',
-            'Voucher',
-            'fa-ticket'
-        ],
-
-        [
-            'admin/thanhtoan.php',
-            'Thanh toán',
-            'fa-wallet'
-        ],
-
-        [
-            'admin/thongke.php',
-            'Thống kê',
-            'fa-chart-line'
-        ],
-
-        [
-            'index.php',
-            'Về cửa hàng',
-            'fa-house'
-        ]
+        ['frontend/admin/taikhoan.php', 'Người dùng', 'fa-users'],
+        ['frontend/admin/nguoiban.php', 'Người bán', 'fa-store'],
+        ['frontend/products/quanlysanpham.php', 'Sản phẩm', 'fa-box'],
+        ['frontend/admin/danhmuc.php', 'Danh mục', 'fa-layer-group'],
+        ['frontend/shopping/donhang.php', 'Đơn hàng', 'fa-receipt'],
+        ['frontend/admin/yeucau.php', 'Yêu cầu hỗ trợ', 'fa-headset'],
+        ['frontend/admin/thanhtoan.php', 'Thanh toán', 'fa-wallet'],
+        ['frontend/admin/voucher.php', 'Voucher', 'fa-ticket'],
+        ['frontend/admin/danhgia.php', 'Đánh giá', 'fa-star'],
+        ['frontend/admin/index.php?trang=thongke', 'Thống kê', 'fa-chart-line'],
+        ['frontend/admin/cauhinh.php', 'Cấu hình', 'fa-gear'],
+        ['frontend/admin/cauhinh.php?trang=nhatky', 'Nhật ký', 'fa-clock-rotate-left'],
+        ['index.php', 'Xem trang bán hàng', 'fa-house']
 
     ];
 
@@ -169,6 +120,49 @@ if ($isSeller) {
     ];
 }
 
+// ========================================
+// 4. HO TRO GIAO DIEN
+// ========================================
+
+// Them phien ban vao CSS de trinh duyet khong dung ban cu
+function assetUrl($path)
+{
+    $time = @filemtime(ROOT . '/' . $path);
+
+    return url($path) . '?v=' . (int) $time;
+}
+
+// Danh dau muc menu cua trang dang mo
+function activeClass($path)
+{
+    $current = $_SERVER['SCRIPT_NAME'] ?? '';
+
+    if ($current !== url(strtok($path, '?#'))) {
+        return '';
+    }
+
+    $fragmentless = explode('#', $path)[0];
+
+    parse_str(
+        (string) parse_url($fragmentless, PHP_URL_QUERY),
+        $wanted
+    );
+
+    // Muc "San pham" chi la vi tri tren trang chu
+    if (!$wanted && strpos($path, '#') !== false) {
+        return '';
+    }
+
+    $filters = array_filter(
+        array_intersect_key(
+            $_GET,
+            ['featured' => 1, 'sale' => 1, 'trang' => 1]
+        )
+    );
+
+    return $wanted == $filters ? 'is-active' : '';
+}
+
 ?>
 
 <!DOCTYPE html>
@@ -183,109 +177,18 @@ if ($isSeller) {
           content="width=device-width, initial-scale=1.0">
 
     <title>
-        <?= e($pageTitle) ?> | qlbanhang
+        <?= e($pageTitle) ?> | <?= e(setting('site_name', 'qlbanhang')) ?>
     </title>
 
-    <!-- FONT CHU -->
-
-    <link rel="preconnect"
-          href="https://fonts.googleapis.com">
-
-    <link rel="preconnect"
-          href="https://fonts.gstatic.com"
-          crossorigin>
-
-    <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap"
-          rel="stylesheet">
-
-    <!-- FONT AWESOME -->
+    <!-- BIEU TUONG FONT AWESOME -->
 
     <link rel="stylesheet"
           href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css">
 
-    <!-- CSS CHINH -->
+    <!-- CSS CUA WEBSITE -->
 
     <link rel="stylesheet"
-          href="<?= e(url('css/style.css')) ?>">
-
-    <!-- CSS QUAN TRI -->
-
-    <link rel="stylesheet"
-          href="<?= e(url('css/admin.css')) ?>">
-
-    <!-- CSS BO SUNG CHO MENU PHAN QUYEN -->
-
-    <style>
-
-        .header .role-navigation .nav-inner {
-
-            gap: 24px;
-
-            overflow-x: auto;
-
-            scrollbar-width: thin;
-
-            padding: 6px 0;
-        }
-
-        .header .role-navigation .nav-inner a {
-
-            display: inline-flex;
-
-            align-items: center;
-
-            gap: 7px;
-
-            flex-shrink: 0;
-
-            white-space: nowrap;
-        }
-
-        .header .role-navigation .category-menu i {
-
-            margin-right: 0;
-        }
-
-        .header .role-heading {
-
-            flex: 1;
-
-            min-width: 0;
-
-            display: flex;
-
-            align-items: center;
-
-            gap: 12px;
-
-            padding: 14px 18px;
-
-            border-radius: 12px;
-
-            border: 1px solid #d5ebe3;
-
-            background: #f0faf6;
-
-            color: #087f75;
-
-            font-size: 13px;
-
-            font-weight: 700;
-        }
-
-        @media (max-width: 850px) {
-
-            .header .role-heading {
-
-                order: 3;
-
-                flex: 0 0 100%;
-
-                margin-bottom: 15px;
-            }
-        }
-
-    </style>
+          href="<?= e(assetUrl('frontend/css/style.css')) ?>">
 
 </head>
 
@@ -295,7 +198,8 @@ if ($isSeller) {
      5. HEADER CHINH
 ======================================== -->
 
-<header class="header">
+<header class="header
+    <?= $isSeller || $isAdmin ? '' : 'is-shop' ?>">
 
     <div class="container header-inner">
 
@@ -338,8 +242,8 @@ if ($isSeller) {
                 <span>
 
                     <?= $isSeller
-                        ? 'TRUNG TÂM QUẢN LÝ NGƯỜI BÁN'
-                        : 'TRUNG TÂM QUẢN TRỊ HỆ THỐNG' ?>
+                        ? 'Trung tâm quản lý người bán'
+                        : 'Trung tâm quản trị hệ thống' ?>
 
                 </span>
 
@@ -393,7 +297,8 @@ if ($isSeller) {
 
                     <!-- YEU THICH -->
 
-                    <a href="<?= e(url('yeuthich.php')) ?>">
+                    <a href="<?= e(url('frontend/products/yeuthich.php')) ?>"
+                       class="<?= activeClass('frontend/products/yeuthich.php') ?>">
 
                         <i class="fa-regular fa-heart"></i>
 
@@ -403,9 +308,9 @@ if ($isSeller) {
 
                     <!-- GIO HANG -->
 
-                    <a href="<?= e(url('giohang.php')) ?>"
+                    <a href="<?= e(url('frontend/shopping/giohang.php')) ?>"
 
-                       class="header-cart">
+                       class="header-cart <?= activeClass('frontend/shopping/giohang.php') ?>">
 
                         <div class="cart-icon-wrap">
 
@@ -427,7 +332,8 @@ if ($isSeller) {
 
                     <!-- DON HANG -->
 
-                    <a href="<?= e(url('donhang.php')) ?>">
+                    <a href="<?= e(url('frontend/shopping/donhang.php')) ?>"
+                       class="<?= activeClass('frontend/shopping/donhang.php') ?>">
 
                         <i class="fa-solid fa-box-open"></i>
 
@@ -442,7 +348,7 @@ if ($isSeller) {
                 <?php elseif ($isSeller): ?>
 
                     <a href="<?= e(
-                        url('seller/index.php')
+                        url('frontend/seller/index.php')
                     ) ?>">
 
                         <i class="fa-solid fa-store"></i>
@@ -458,7 +364,7 @@ if ($isSeller) {
                 <?php elseif ($isAdmin): ?>
 
                     <a href="<?= e(
-                        url('admin/index.php')
+                        url('frontend/admin/index.php')
                     ) ?>">
 
                         <i class="fa-solid fa-gauge-high"></i>
@@ -471,7 +377,8 @@ if ($isSeller) {
 
                 <!-- TAI KHOAN CA NHAN -->
 
-                <a href="<?= e(url('taikhoan.php')) ?>">
+                <a href="<?= e(url('frontend/account/taikhoan.php')) ?>"
+                   class="<?= activeClass('frontend/account/taikhoan.php') ?>">
 
                     <i class="fa-regular fa-circle-user"></i>
 
@@ -483,7 +390,7 @@ if ($isSeller) {
 
                 <form method="POST"
 
-                      action="<?= e(url('logout.php')) ?>"
+                      action="<?= e(url('frontend/dang_nhap/logout.php')) ?>"
 
                       class="logout-form">
 
@@ -509,7 +416,7 @@ if ($isSeller) {
                      KHACH CHUA DANG NHAP
                 ================================== -->
 
-                <a href="<?= e(url('login.php')) ?>">
+                <a href="<?= e(url('frontend/dang_nhap/login.php')) ?>">
 
                     <i class="fa-regular fa-user"></i>
 
@@ -517,7 +424,7 @@ if ($isSeller) {
 
                 </a>
 
-                <a href="<?= e(url('register.php')) ?>">
+                <a href="<?= e(url('frontend/dang_nhap/register.php')) ?>">
 
                     <i class="fa-solid fa-user-plus"></i>
 
@@ -559,7 +466,8 @@ if ($isSeller) {
                 $menuItems as [$path, $label, $icon]
             ): ?>
 
-                <a href="<?= e(url($path)) ?>">
+                <a href="<?= e(url($path)) ?>"
+                   class="<?= activeClass($path) ?>">
 
                     <?php if ($icon !== ''): ?>
 
