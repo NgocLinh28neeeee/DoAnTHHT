@@ -128,6 +128,11 @@ function nangCapCSDL()
             name VARCHAR(100) NOT NULL, stock INT UNSIGNED NOT NULL DEFAULT 0,
             UNIQUE KEY uq_variant (product_id, name)",
 
+        // Anh phu cua san pham, ngoai anh dai dien
+        'product_images' => "$id, product_id INT UNSIGNED NOT NULL,
+            image VARCHAR(255) NOT NULL, created_at $time,
+            KEY idx_image_product (product_id)",
+
         'stock_logs' => "$id, product_id INT UNSIGNED NOT NULL,
             variant_id INT UNSIGNED NOT NULL DEFAULT 0, user_id INT UNSIGNED DEFAULT NULL,
             change_qty INT NOT NULL, stock_after INT UNSIGNED NOT NULL,
@@ -175,6 +180,16 @@ function nangCapCSDL()
             voucher_id INT UNSIGNED NOT NULL, created_at $time,
             PRIMARY KEY (user_id, voucher_id)",
 
+        // Vi dien tu: so du hien tai va so ghi tung lan cong, tru
+        'wallets' => "user_id INT UNSIGNED PRIMARY KEY,
+            balance BIGINT UNSIGNED NOT NULL DEFAULT 0",
+
+        'wallet_logs' => "$id, user_id INT UNSIGNED NOT NULL,
+            amount BIGINT NOT NULL, balance_after BIGINT UNSIGNED NOT NULL,
+            order_id INT UNSIGNED DEFAULT NULL, ref VARCHAR(60) NOT NULL UNIQUE,
+            note VARCHAR(255) NOT NULL, created_at $time,
+            KEY idx_wallet_user (user_id)",
+
         'password_resets' => "$id, user_id INT UNSIGNED NOT NULL,
             token_hash CHAR(64) DEFAULT NULL, expires_at BIGINT NOT NULL DEFAULT 0,
             status VARCHAR(20) NOT NULL DEFAULT 'requested', created_at $time,
@@ -218,7 +233,18 @@ function nangCapCSDL()
         ['order_items', 'variant_id', 'INT UNSIGNED NOT NULL DEFAULT 0'],
         ['orders', 'shipping_method', "VARCHAR(20) NOT NULL DEFAULT 'standard'"],
         ['order_fulfilments', 'received_at', 'DATETIME DEFAULT NULL'],
-        ['vouchers', 'seller_id', 'INT UNSIGNED DEFAULT NULL']
+        ['vouchers', 'seller_id', 'INT UNSIGNED DEFAULT NULL'],
+        ['cart_items', 'selected', 'TINYINT(1) NOT NULL DEFAULT 1'],
+        ['product_variants', 'image', 'VARCHAR(255) DEFAULT NULL'],
+        // Gia rieng cua phan loai; NULL la ban theo gia chung cua san pham
+        ['product_variants', 'price', 'INT UNSIGNED DEFAULT NULL'],
+        ['products', 'brand', 'VARCHAR(80) DEFAULT NULL'],
+        ['products', 'item_condition', "VARCHAR(10) NOT NULL DEFAULT 'new'"],
+        ['shops', 'province', 'VARCHAR(60) DEFAULT NULL'],
+        ['addresses', 'province', 'VARCHAR(60) DEFAULT NULL'],
+        ['addresses', 'ward', 'VARCHAR(80) DEFAULT NULL'],
+        ['addresses', 'detail', 'VARCHAR(150) DEFAULT NULL'],
+        ['addresses', 'kind', 'VARCHAR(10) DEFAULT NULL']
     ];
 
     foreach ($columns as $c) {
@@ -268,6 +294,16 @@ function nangCapCSDL()
         $log[] = 'Đã nâng cấp khóa giỏ hàng cho phân loại sản phẩm';
     }
 
+    // Yeu cau ban hang da duoc Admin duyet ma tai khoan van la khach
+    // (du lieu tu ban cu hoac sua tay): cap lai quyen nguoi ban.
+    // Tai khoan bi thu hoi quyen co yeu cau 'rejected' nen khong bi dung toi.
+    $conn->query(
+        "UPDATE users u JOIN seller_requests r ON r.user_id = u.id
+         SET u.role = 'seller'
+         WHERE r.status = 'approved' AND u.role = 'customer'
+         AND u.status = 1 AND u.deleted_at IS NULL"
+    );
+
     // ---- Chuyen du lieu cu sang bang moi ----
 
     $conn->query(
@@ -297,6 +333,7 @@ function nangCapCSDL()
         'site_phone' => '',
         'site_email' => '',
         'site_address' => '',
+        'site_province' => '',
         'ship_fee' => '30000',
         'ship_express' => '50000',
         'ship_free_min' => '500000',
@@ -304,7 +341,7 @@ function nangCapCSDL()
         'pay_online' => '1',
         'moderate_products' => '1',
         'seller_voucher' => '1',
-        'return_days' => '7',
+        'return_days' => '15',
         'policy' => "Khách hàng được hủy đơn khi người bán chưa giao hàng.\n"
             . "Yêu cầu đổi trả được tiếp nhận trong thời hạn quy định sau khi đơn hoàn thành.\n"
             . "Tiền hoàn được trả theo đúng phương thức đã thanh toán."
@@ -319,9 +356,18 @@ function nangCapCSDL()
         $stmt->execute();
     }
 
+    // Ban 6: thoi han doi tra tu 7 ngay len 15 ngay.
+    // Chi doi mot lan, va chi khi dang de muc cu; so Admin tu dat thi giu nguyen.
     $conn->query(
-        "INSERT INTO settings (name, value) VALUES ('db_version', '2')
-         ON DUPLICATE KEY UPDATE value = '2'"
+        "UPDATE settings SET value = '15'
+         WHERE name = 'return_days' AND value = '7'
+         AND (SELECT v FROM (SELECT MAX(CAST(value AS UNSIGNED)) AS v
+            FROM settings WHERE name = 'db_version') AS old) < 6"
+    );
+
+    $conn->query(
+        "INSERT INTO settings (name, value) VALUES ('db_version', '10')
+         ON DUPLICATE KEY UPDATE value = '10'"
     );
 
     return $log ?: ['Cơ sở dữ liệu đã ở phiên bản mới nhất'];

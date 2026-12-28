@@ -179,12 +179,21 @@ function requireLogin()
     return $user;
 }
 
-// $role: mot vai tro hoac danh sach vai tro duoc phep
+// Ai duoc mua hang: khach hang, va nguoi ban (van la khach cua cac shop khac)
+function canShop($user)
+{
+    return $user && in_array($user['role'], ['customer', 'seller'], true);
+}
+
+// $role: mot vai tro hoac danh sach vai tro duoc phep.
+// Trang danh cho khach hang thi nguoi ban cung vao duoc, khong co chieu nguoc lai.
 function requireRole($role)
 {
     $user = requireLogin();
+    $roles = (array) $role;
 
-    if (!in_array($user['role'], (array) $role, true)) {
+    if (!in_array($user['role'], $roles, true) &&
+        !(in_array('customer', $roles, true) && canShop($user))) {
         abortPage(403, 'Bạn không có quyền truy cập trang này.');
     }
 
@@ -537,8 +546,8 @@ function checkoutQuote(
                 IF(v.id IS NULL, p.name,
                     CONCAT(p.name, ' (', v.name, ')')) AS name,
                 p.sku,
-                p.image,
-                p.price,
+                COALESCE(v.image, p.image) AS image,
+                COALESCE(v.price, p.price) AS price,
                 IF(ci.variant_id > 0, COALESCE(v.stock, 0),
                     IF(EXISTS (SELECT 1 FROM product_variants pv
                         WHERE pv.product_id = p.id), 0, p.stock)) AS stock,
@@ -552,7 +561,7 @@ function checkoutQuote(
                 ON c.id = p.category_id
             LEFT JOIN product_variants v
                 ON v.id = ci.variant_id AND v.product_id = p.id
-            WHERE ci.user_id = ?
+            WHERE ci.user_id = ? AND ci.selected = 1
             ORDER BY p.id ASC, ci.variant_id ASC";
 
     if ($lock) {
@@ -571,7 +580,7 @@ function checkoutQuote(
 
     if (!$items) {
         throw new DomainException(
-            'Giỏ hàng của bạn đang trống.'
+            'Bạn chưa chọn sản phẩm nào để mua.'
         );
     }
 
@@ -635,6 +644,154 @@ function checkoutQuote(
         'discount' => $voucher['discount'],
         'total' => $total
     ];
+}
+
+// Kiem tra so dien thoai Viet Nam va dua ve dang 0912345678.
+// Nhan ca +84 912 345 678, 0912.345.678. Sai dinh dang thi tra ve ''.
+//   Di dong: 10 so, dau 03, 05, 07, 08, 09
+//   Co dinh: 11 so, dau 02
+// Dau so doi thi sua ca o frontend/js/main.js va giao_dien_chung/diachi.php
+function vnPhone($text)
+{
+    $phone = preg_replace('/[\s().-]/', '', (string) $text);
+    $phone = preg_replace('/^(\+84|84)0?/', '0', $phone);
+
+    return preg_match(
+        '/^(0(3[2-9]|5[25689]|7[06-9]|8[1-9]|9[0-9])[0-9]{7}|02[0-9]{9})$/D',
+        $phone
+    ) ? $phone : '';
+}
+
+const PHONE_ERROR = 'Số điện thoại không đúng định dạng Việt Nam. Ví dụ: 0912345678.';
+
+// 34 tinh, thanh pho. Dung cho noi ban va bo loc.
+function provinces()
+{
+    return [
+        'Hà Nội', 'TP. Hồ Chí Minh', 'Hải Phòng', 'Đà Nẵng', 'Cần Thơ', 'Huế',
+        'An Giang', 'Bắc Ninh', 'Cà Mau', 'Cao Bằng', 'Đắk Lắk', 'Điện Biên',
+        'Đồng Nai', 'Đồng Tháp', 'Gia Lai', 'Hà Tĩnh', 'Hưng Yên', 'Khánh Hòa',
+        'Lai Châu', 'Lạng Sơn', 'Lào Cai', 'Lâm Đồng', 'Nghệ An', 'Ninh Bình',
+        'Phú Thọ', 'Quảng Ngãi', 'Quảng Ninh', 'Quảng Trị', 'Sơn La',
+        'Tây Ninh', 'Thái Nguyên', 'Thanh Hóa', 'Tuyên Quang', 'Vĩnh Long'
+    ];
+}
+
+// O chon tinh, thanh pho trong cac form
+function provinceSelect($name, $value)
+{
+    $html = '<select name="' . e($name) . '" id="' . e($name) . '">'
+        . '<option value="">Chưa chọn</option>';
+
+    foreach (provinces() as $province) {
+        $html .= '<option' . ($province === $value ? ' selected' : '') . '>'
+            . e($province) . '</option>';
+    }
+
+    return $html . '</select>';
+}
+
+// Tim ten tinh, thanh pho trong mot dia chi da nhap san
+function provinceIn($address)
+{
+    foreach (provinces() as $province) {
+        if (mb_stripos((string) $address, str_replace('TP. ', '', $province)) !== false) {
+            return $province;
+        }
+    }
+
+    return '';
+}
+
+function conditionText($condition)
+{
+    return $condition === 'used' ? 'Đã sử dụng' : 'Mới';
+}
+
+// Moi voucher dang phat hanh, kem so tien giam hoac ly do chua dung duoc.
+// $items: san pham sap mua; moi dong can seller_id va line_total.
+function voucherChoices($userId, array $items)
+{
+    $subtotal = array_sum(array_column($items, 'line_total'));
+    $sellers = array_map('intval', array_column($items, 'seller_id'));
+    $list = [];
+
+    foreach (dbAll(
+        "SELECT v.*, s.name AS shop_name,
+                EXISTS (SELECT 1 FROM voucher_saves vs
+                    WHERE vs.voucher_id = v.id AND vs.user_id = ?) AS saved
+         FROM vouchers v LEFT JOIN shops s ON s.seller_id = v.seller_id
+         WHERE v.status = 1 AND v.used_count < v.usage_limit
+         AND CURDATE() BETWEEN v.start_date AND v.end_date
+         ORDER BY v.id DESC LIMIT 100",
+        [(int) $userId]
+    ) as $v) {
+
+        // Voucher cua cua hang khong co trong don thi khong can hien
+        if ($v['seller_id'] !== null &&
+            !in_array((int) $v['seller_id'], $sellers, true)) {
+            continue;
+        }
+
+        $v['discount'] = 0;
+        $v['reason'] = '';
+
+        try {
+            $v['discount'] = calculateVoucher(
+                $v['code'], $subtotal, false, $items
+            )['discount'];
+        } catch (DomainException $ex) {
+            $v['reason'] = $ex->getMessage();
+        }
+
+        $list[] = $v;
+    }
+
+    // Ma dung duoc va giam nhieu nhat len dau
+    usort($list, function ($a, $b) {
+        return $b['discount'] - $a['discount'];
+    });
+
+    return $list;
+}
+
+// Cau mo ta ngan cua voucher
+function voucherText($v)
+{
+    return 'Giảm ' . ($v['discount_type'] === 'percent'
+        ? (int) $v['discount_value'] . '%'
+        : money($v['discount_value']));
+}
+
+function voucherRule($v)
+{
+    return ($v['min_order'] > 0
+            ? 'Đơn từ ' . money($v['min_order']) : 'Mọi đơn hàng')
+        . ($v['max_discount'] !== null
+            ? ', tối đa ' . money($v['max_discount']) : '') . '.';
+}
+
+// Tat ca anh cua san pham: dai dien, anh phu, anh phan loai
+function productGallery($product, array $variants = [])
+{
+    $files = array_merge(
+        [$product['image']],
+        array_column(dbAll(
+            "SELECT image FROM product_images WHERE product_id = ? ORDER BY id",
+            [(int) $product['id']]
+        ), 'image'),
+        array_column($variants, 'image')
+    );
+
+    $gallery = [];
+
+    foreach ($files as $file) {
+        if ($path = productImage($file)) {
+            $gallery[$file] = $path;
+        }
+    }
+
+    return $gallery;
 }
 
 function checkoutSignature($quote)
@@ -1191,7 +1348,7 @@ function retryDemoOrder($orderId, $userId)
              FROM users
              WHERE id = ?
              AND status = 1
-             AND role = 'customer'
+             AND role IN ('customer', 'seller')
              FOR UPDATE"
         );
 
@@ -1303,7 +1460,7 @@ function retryDemoOrder($orderId, $userId)
             VALUES (?, ?, ?, ?)
 
             ON DUPLICATE KEY UPDATE
-            quantity = VALUES(quantity)"
+            quantity = VALUES(quantity), selected = 1"
         );
 
         foreach ($items as $item) {
@@ -1725,7 +1882,10 @@ function pushFulfilments($orderId, $status)
 function markReceived($orderId, $sellerId = null)
 {
     return dbRun(
-        "UPDATE order_fulfilments SET received_at = NOW()
+        // Giu nguyen updated_at (ngay giao den noi): han doi tra tinh tu ngay do,
+        // bam da nhan hang khong lam han bi tinh lai tu dau
+        "UPDATE order_fulfilments
+         SET received_at = NOW(), updated_at = updated_at
          WHERE order_id = ? AND (? = -1 OR seller_id = ?)
          AND status = 'completed' AND received_at IS NULL",
         [
@@ -1749,7 +1909,7 @@ function autoReceive()
             WHERE r.order_id = f.order_id AND r.type = 'return'
             AND r.status = 'pending')
          LIMIT 50",
-        [max(1, (int) setting('return_days', '7'))]
+        [max(1, (int) setting('return_days', '15'))]
     );
 
     foreach ($late as $part) {
@@ -1876,6 +2036,48 @@ function requestTypeText($type)
     return $labels[$type] ?? $type;
 }
 
+// Don dang o buoc nay thi khach gui duoc loai yeu cau nao:
+//   chua giao -> huy, da giao va con han -> doi tra,
+//   dang giao -> chua gui duoc, don tra truc tuyen -> ho tro thanh toan
+function requestTypes($order)
+{
+    $orderId = (int) $order['id'];
+    $types = [];
+
+    $parts = dbRow(
+        "SELECT SUM(status IN ('shipping', 'completed')) AS sent,
+                SUM(status = 'completed'
+                    AND updated_at >= NOW() - INTERVAL ? DAY) AS arrived
+         FROM order_fulfilments WHERE order_id = ?",
+        [(int) setting('return_days', '15'), $orderId]
+    );
+
+    if (in_array($order['status'], ['pending', 'confirmed'], true) &&
+        (int) $parts['sent'] === 0 &&
+        ($order['payment_method'] === 'cod' ||
+            $order['payment_status'] === 'paid')) {
+        $types[] = 'cancel';
+    }
+
+    if ($order['status'] !== 'cancelled' && (int) $parts['arrived'] > 0) {
+        $types[] = 'return';
+    }
+
+    if ($order['payment_method'] === 'online') {
+        $types[] = 'payment';
+    }
+
+    // Bo loai da co yeu cau dang hoac da xu ly cho ca don
+    $used = array_column(dbAll(
+        "SELECT DISTINCT type FROM support_requests
+         WHERE order_id = ? AND seller_id = 0 AND (status = 'pending'
+            OR (type <> 'payment' AND status IN ('approved', 'refunded')))",
+        [$orderId]
+    ), 'type');
+
+    return array_values(array_diff($types, $used));
+}
+
 function requestStatusText($status)
 {
     $labels = [
@@ -1911,31 +2113,116 @@ function refundAmount($order, $sellerId)
         : 0;
 }
 
-// Gui lenh hoan tien sang cong thanh toan (webhook co chu ky)
-function sendRefund($requestId)
-{
-    $request = dbRow(
-        "SELECT r.id, r.status, r.refund_amount, p.gateway_order_code,
-                p.payment_link_id, p.currency
-         FROM support_requests r
-         JOIN payments p ON p.order_id = r.order_id
-            AND p.provider = 'demo' AND p.status = 'paid'
-         WHERE r.id = ?",
-        [(int) $requestId]
-    );
+// ----- VI DIEN TU (tuong trung, khong phai tien that) -----
 
-    if (!$request || $request['status'] !== 'approved') {
-        throw new DomainException('Yêu cầu không ở trạng thái chờ hoàn tiền.');
+function walletName()
+{
+    return 'Ví ' . setting('site_name', 'qlbanhang');
+}
+
+function walletBalance($userId)
+{
+    return (int) dbVal(
+        "SELECT balance FROM wallets WHERE user_id = ?", [(int) $userId]
+    );
+}
+
+// Cong ($amount > 0) hoac tru ($amount < 0) tien trong vi.
+// Goi ben trong giao dich. $ref la duy nhat nen moi viec chi tinh tien mot lan.
+function walletChange($userId, $amount, $ref, $note, $orderId = null)
+{
+    $userId = (int) $userId;
+    $amount = (int) $amount;
+
+    if ($amount === 0) {
+        throw new DomainException('Số tiền không hợp lệ.');
     }
 
-    return postDemoWebhook([
-        'orderCode' => (int) $request['gateway_order_code'],
-        'amount' => (int) $request['refund_amount'],
-        'currency' => $request['currency'],
-        'paymentLinkId' => $request['payment_link_id'],
-        'reference' => 'REFUND-' . $request['id'],
-        'code' => 'RF'
-    ]);
+    dbRun("INSERT IGNORE INTO wallets (user_id) VALUES (?)", [$userId]);
+
+    // Khoa vi de hai giao dich cung luc khong tinh sai so du
+    $after = $amount + (int) dbVal(
+        "SELECT balance FROM wallets WHERE user_id = ? FOR UPDATE", [$userId]
+    );
+
+    if ($after < 0) {
+        throw new DomainException('Số dư ví không đủ.');
+    }
+
+    if (dbVal("SELECT 1 FROM wallet_logs WHERE ref = ?", [$ref])) {
+        throw new DomainException('Giao dịch ví này đã được thực hiện.');
+    }
+
+    dbRun("UPDATE wallets SET balance = ? WHERE user_id = ?", [$after, $userId]);
+
+    dbRun(
+        "INSERT INTO wallet_logs (user_id, amount, balance_after, order_id, ref, note)
+         VALUES (?, ?, ?, ?, ?, ?)",
+        [$userId, $amount, $after, $orderId, $ref, $note]
+    );
+
+    return $after;
+}
+
+// Tra ca don bang vi: tru tien, ghi giao dich va danh dau da thanh toan.
+// Goi trong giao dich tao don.
+function payOrderByWallet($userId, $orderId, $orderCode, $total)
+{
+    walletChange($userId, -(int) $total, 'PAY-' . (int) $orderId,
+        'Thanh toán đơn ' . $orderCode, (int) $orderId);
+
+    dbRun(
+        "INSERT INTO payments (order_id, provider, gateway_order_code,
+            payment_link_id, amount, currency, status, expires_at,
+            transaction_ref, paid_at)
+         VALUES (?, 'demo', ?, ?, ?, 'VND', 'paid', ?, ?, NOW())",
+        [
+            (int) $orderId, (int) $orderId, bin2hex(random_bytes(16)),
+            (int) $total, time(), 'PAY-' . (int) $orderId
+        ]
+    );
+
+    dbRun("UPDATE orders SET payment_status = 'paid' WHERE id = ?", [(int) $orderId]);
+}
+
+// Don nay da tra bang vi hay khong (xem trong so giao dich cua vi)
+function paidByWallet($orderId)
+{
+    return (bool) dbVal(
+        "SELECT 1 FROM wallet_logs WHERE ref = ?", ['PAY-' . (int) $orderId]
+    );
+}
+
+// Hoan tien mot yeu cau da duyet vao vi cua khach. Goi trong giao dich.
+function refundToWallet(array $request, array $order, $adminId)
+{
+    $amount = (int) $request['refund_amount'];
+
+    $refunded = (int) dbVal(
+        "SELECT COALESCE(SUM(refund_amount), 0) FROM support_requests
+         WHERE order_id = ? AND status = 'refunded'",
+        [(int) $order['id']]
+    );
+
+    // Khong bao gio hoan qua so tien khach da tra
+    if ($order['payment_status'] !== 'paid' ||
+        $refunded + $amount > (int) $order['total']) {
+        throw new DomainException('Số tiền hoàn vượt quá số tiền khách đã trả.');
+    }
+
+    $ref = 'REFUND-' . (int) $request['id'];
+
+    walletChange($order['user_id'], $amount, $ref,
+        'Hoàn tiền đơn ' . $order['order_code'], (int) $order['id']);
+
+    dbRun(
+        "UPDATE support_requests SET status = 'refunded', refund_ref = ?,
+            refunded_at = NOW(), handled_by = ? WHERE id = ?",
+        [$ref, (int) $adminId, (int) $request['id']]
+    );
+
+    audit('refund_wallet', 'request#' . $request['id'],
+        $order['order_code'] . ' ' . money($amount));
 }
 
 // Webhook goi ham nay SAU KHI da xac minh chu ky
@@ -2199,7 +2486,7 @@ function confirmPassword($user)
 function tuNangCap()
 {
     try {
-        if (dbVal("SELECT value FROM settings WHERE name = 'db_version'") === '2') {
+        if (dbVal("SELECT value FROM settings WHERE name = 'db_version'") === '10') {
             return;
         }
     } catch (mysqli_sql_exception $ex) {
@@ -2213,6 +2500,21 @@ function tuNangCap()
 
     try {
         nangCapCSDL();
+
+        // Dien san noi ban tu dia chi da co, chi khi con trong
+        foreach (dbAll(
+            "SELECT seller_id, address FROM shops WHERE province IS NULL"
+        ) as $shop) {
+            dbRun(
+                "UPDATE shops SET province = ? WHERE seller_id = ?",
+                [provinceIn($shop['address']), $shop['seller_id']]
+            );
+        }
+
+        dbRun(
+            "UPDATE settings SET value = ? WHERE name = 'site_province' AND value = ''",
+            [provinceIn(dbVal("SELECT value FROM settings WHERE name = 'site_address'"))]
+        );
     } finally {
         dbVal("SELECT RELEASE_LOCK('qlbanhang_nangcap')");
     }

@@ -101,14 +101,18 @@ if (!$edit) {
     abortPage(404, 'Không tìm thấy voucher của cửa hàng bạn.');
 }
 
-pageStart('Khuyến mãi của cửa hàng', 'Mã chỉ giảm giá trên sản phẩm của bạn.');
+// Form chi mo khi bam Tao hoac Sua
+$showForm = $edit['id'] || getStr('new') === '1';
+
+pageStart('Khuyến mãi của cửa hàng', 'Mã chỉ giảm giá trên sản phẩm của bạn.',
+    $allowed ? '<a class="btn btn-primary" href="?new=1"><i class="fa-solid fa-plus"></i> Tạo voucher</a>' : '');
 ?>
 
 <?php if (!$allowed): ?>
 
     <p class="detail-note">Quản trị viên đang tắt chức năng voucher của cửa hàng.</p>
 
-<?php else: ?>
+<?php elseif ($showForm): ?>
 
     <section class="manage-panel">
 
@@ -142,6 +146,7 @@ pageStart('Khuyến mãi của cửa hàng', 'Mã chỉ giảm giá trên sản 
             </div>
 
             <button class="btn btn-primary" name="action" value="save">Lưu voucher</button>
+            <a class="btn btn-outline" href="<?= url('frontend/seller/khuyenmai.php') ?>">Hủy</a>
 
         </form>
 
@@ -152,21 +157,28 @@ pageStart('Khuyến mãi của cửa hàng', 'Mã chỉ giảm giá trên sản 
 <section class="manage-panel">
     <div class="table-wrap">
         <table class="manage-table">
-            <thead><tr><th>Mã</th><th>Giảm giá</th><th>Đã dùng</th><th>Thời gian</th><th>Trạng thái</th><th></th></tr></thead>
+            <thead><tr><th>Mã</th><th>Giảm giá</th><th>Đã dùng</th><th>Thời gian</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>
             <tbody>
             <?php $vouchers = dbAll("SELECT * FROM vouchers WHERE seller_id = ? ORDER BY id DESC", [$sellerId]); ?>
             <?php foreach ($vouchers as $v): ?>
                 <tr>
                     <td><strong><?= e($v['code']) ?></strong></td>
                     <td><?= $v['discount_type'] === 'percent' ? (int) $v['discount_value'] . '%' : money($v['discount_value']) ?></td>
-                    <td><?= (int) $v['used_count'] ?>/<?= (int) $v['usage_limit'] ?></td>
-                    <td><?= e($v['start_date']) ?> đến <?= e($v['end_date']) ?></td>
+                    <td><?= (int) $v['used_count'] ?> / <?= (int) $v['usage_limit'] ?>
+                        <span class="use-bar"><i style="width: <?= min(100, round(
+                            $v['used_count'] * 100 / max(1, $v['usage_limit'])
+                        )) ?>%"></i></span></td>
+                    <td><?= e(date('d/m/Y', strtotime($v['start_date']))) ?> đến
+                        <?= e(date('d/m/Y', strtotime($v['end_date']))) ?></td>
                     <td><?= tag($v['status'] ? 'Đang bật' : 'Đã tắt', $v['status']) ?></td>
                     <td><form method="POST" class="table-actions">
                         <?= csrfField() ?>
                         <input type="hidden" name="id" value="<?= (int) $v['id'] ?>">
-                        <a class="action-edit" href="?edit=<?= (int) $v['id'] ?>">Sửa</a>
-                        <button class="action-hide" name="action" value="toggle"><?= $v['status'] ? 'Tắt' : 'Bật' ?></button>
+                        <a class="action-icon is-edit" href="?edit=<?= (int) $v['id'] ?>"
+                           title="Sửa" aria-label="Sửa"><i class="fa-solid fa-pen"></i></a>
+                        <button class="action-icon is-view" name="action" value="toggle"
+                                title="<?= $v['status'] ? 'Tắt' : 'Bật' ?>" aria-label="<?= $v['status'] ? 'Tắt' : 'Bật' ?>">
+                            <i class="fa-solid <?= $v['status'] ? 'fa-lock' : 'fa-lock-open' ?>"></i></button>
                     </form></td>
                 </tr>
             <?php endforeach; ?>

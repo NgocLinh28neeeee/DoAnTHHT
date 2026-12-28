@@ -102,8 +102,14 @@ $categories = dbAll(
      ORDER BY COALESCE(c.parent_id, c.id), c.parent_id IS NOT NULL, c.id"
 );
 
-pageStart('Danh mục', 'Danh mục cha và danh mục con của sản phẩm.');
+// Form chi mo khi bam Them hoac Sua
+$showForm = $edit['id'] || getStr('new') === '1';
+
+pageStart('Danh mục', 'Danh mục cha và danh mục con của sản phẩm.',
+    '<a class="btn btn-primary" href="?new=1"><i class="fa-solid fa-plus"></i> Thêm danh mục</a>');
 ?>
+
+<?php if ($showForm): ?>
 
 <section class="manage-panel" id="category-form">
 
@@ -134,10 +140,12 @@ pageStart('Danh mục', 'Danh mục cha và danh mục con của sản phẩm.')
                 </select></div>
         </div>
         <button class="btn btn-primary" name="action" value="save">Lưu danh mục</button>
-        <?php if ($edit['id']): ?><a class="btn btn-outline" href="<?= url('frontend/admin/danhmuc.php') ?>">Hủy</a><?php endif; ?>
+        <a class="btn btn-outline" href="<?= url('frontend/admin/danhmuc.php') ?>">Hủy</a>
     </form>
 
 </section>
+
+<?php endif; ?>
 
 <section class="manage-panel">
     <div class="table-wrap"><table class="manage-table">
@@ -153,10 +161,14 @@ pageStart('Danh mục', 'Danh mục cha và danh mục con của sản phẩm.')
                 <td><form method="POST" class="table-actions">
                     <?= csrfField() ?>
                     <input type="hidden" name="id" value="<?= (int) $c['id'] ?>">
-                    <a class="action-edit" href="?edit=<?= (int) $c['id'] ?>">Sửa</a>
-                    <button class="action-hide" name="action" value="toggle"><?= $c['status'] ? 'Ẩn' : 'Hiện' ?></button>
-                    <button class="action-hide" name="action" value="delete"
-                            onclick="return confirm('Xóa danh mục này?')">Xóa</button>
+                    <a class="action-icon is-edit" href="?edit=<?= (int) $c['id'] ?>"
+                       title="Sửa" aria-label="Sửa"><i class="fa-solid fa-pen"></i></a>
+                    <button class="action-icon is-view" name="action" value="toggle"
+                            title="<?= $c['status'] ? 'Ẩn' : 'Hiện' ?>" aria-label="<?= $c['status'] ? 'Ẩn' : 'Hiện' ?>">
+                        <i class="fa-solid <?= $c['status'] ? 'fa-eye' : 'fa-eye-slash' ?>"></i></button>
+                    <button class="action-icon is-delete" name="action" value="delete"
+                            title="Xóa" aria-label="Xóa"
+                            onclick="return confirm('Xóa danh mục này?')"><i class="fa-solid fa-trash"></i></button>
                 </form></td>
             </tr>
         <?php endforeach; ?>

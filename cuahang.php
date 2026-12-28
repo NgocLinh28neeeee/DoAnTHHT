@@ -15,16 +15,22 @@ handlePost(function ($action) use ($sellerId, $shop, &$newLogo) {
 
     $name = postText('name');
     $description = postText('description');
-    $phone = postText('phone');
+    $phoneText = postText('phone');
+    $phone = vnPhone($phoneText);
     $email = postText('email');
     $address = postText('address');
+    $province = in_array(postText('province'), provinces(), true)
+        ? postText('province') : '';
 
     if (mb_strlen($name) < 3 || mb_strlen($name) > 150) {
         throw new DomainException('Tên cửa hàng phải từ 3 đến 150 ký tự.');
     }
 
+    if ($phoneText !== '' && $phone === '') {
+        throw new DomainException(PHONE_ERROR);
+    }
+
     if (mb_strlen($description) > 2000 || mb_strlen($address) > 255 ||
-        ($phone !== '' && !preg_match('/^\+?[0-9]{9,15}$/', $phone)) ||
         ($email !== '' && (!filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($email) > 150))) {
         throw new DomainException('Vui lòng kiểm tra lại thông tin liên hệ.');
     }
@@ -34,8 +40,8 @@ handlePost(function ($action) use ($sellerId, $shop, &$newLogo) {
     // Trang thai va ghi chu vi pham chi Admin duoc sua, khong nhan tu form
     dbRun(
         "UPDATE shops SET name = ?, description = ?, phone = ?, email = ?,
-            address = ?, logo = ? WHERE seller_id = ?",
-        [$name, $description, $phone, $email, $address, $newLogo ?? $shop['logo'], $sellerId]
+            address = ?, province = ?, logo = ? WHERE seller_id = ?",
+        [$name, $description, $phone, $email, $address, $province, $newLogo ?? $shop['logo'], $sellerId]
     );
 
     $newLogo = null;
@@ -76,6 +82,9 @@ pageStart('Cài đặt cửa hàng', '', '<a class="btn btn-outline" href="'
                 <small>Chỉ quản trị viên nhìn thấy.</small></div>
             <div class="form-group"><label for="address">Địa chỉ kinh doanh</label>
                 <input name="address" id="address" maxlength="255" value="<?= e($shop['address']) ?>"></div>
+            <div class="form-group"><label for="province">Nơi bán</label>
+                <?= provinceSelect('province', $shop['province']) ?>
+                <small>Khách dùng để lọc sản phẩm theo tỉnh, thành phố.</small></div>
             <div class="form-group"><label for="productImageInput">Logo cửa hàng</label>
                 <input type="file" name="logo" id="productImageInput" accept="image/jpeg,image/png,image/webp">
                 <img id="imagePreview" class="upload-preview" alt="Logo" <?= $logo ? 'src="' . e($logo) . '"' : 'hidden' ?>></div>

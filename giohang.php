@@ -25,6 +25,46 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $action = 'add';
     }
 
+    // =========================================
+    // 1.0. CHON MON DE MUA
+    // Chon mot mon, ca cua hang, hoac tat ca
+    // =========================================
+
+    if (in_array($action, ['select', 'select_shop', 'select_all', 'remove_selected'], true)) {
+
+        $on = postText('on') === '1' ? 1 : 0;
+
+        if ($action === 'select') {
+            dbRun(
+                "UPDATE cart_items SET selected = ?
+                 WHERE user_id = ? AND product_id = ? AND variant_id = ?",
+                [$on, $userId, postInt('product_id'), postInt('variant_id')]
+            );
+        } elseif ($action === 'select_shop') {
+            dbRun(
+                "UPDATE cart_items ci JOIN products p ON p.id = ci.product_id
+                 SET ci.selected = ?
+                 WHERE ci.user_id = ? AND COALESCE(p.seller_id, 0) = ?",
+                [$on, $userId, postInt('seller_id')]
+            );
+        } elseif ($action === 'select_all') {
+            dbRun(
+                "UPDATE cart_items SET selected = ? WHERE user_id = ?",
+                [$on, $userId]
+            );
+        } else {
+            $removed = dbRun(
+                "DELETE FROM cart_items WHERE user_id = ? AND selected = 1",
+                [$userId]
+            );
+            shopMessage($removed > 0
+                ? 'Đã xóa các sản phẩm đã chọn.'
+                : 'Bạn chưa chọn sản phẩm nào.', $removed < 1);
+        }
+
+        redirect('frontend/shopping/giohang.php');
+    }
+
     $productId = filter_var(
         postText('product_id'),
         FILTER_VALIDATE_INT,
@@ -38,7 +78,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         !$productId ||
         !in_array(
             $action,
-            ['add', 'update', 'remove', 'increase', 'decrease'],
+            ['add', 'update', 'remove', 'increase', 'decrease', 'change_variant'],
             true
         )
     ) {
@@ -104,7 +144,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // =========================================
 
         $stmt = $conn->prepare(
-            "SELECT p.id, p.name, p.stock
+            "SELECT p.id, p.name, p.stock, p.seller_id
 
              FROM products p
 
@@ -134,6 +174,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             );
         }
 
+        // Tu mua hang cua minh se lam sai so luong ban va danh gia
+        if ((int) $product['seller_id'] === $userId) {
+
+            throw new DomainException(
+                'Đây là sản phẩm của shop bạn, không thể tự mua.'
+            );
+        }
+
         // Lay ton kho theo phan loai khach chon
         $variants = variantsOf($productId);
 
@@ -141,7 +189,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             $stockByVariant = array_column($variants, 'stock', 'id');
 
-            if (!isset($stockByVariant[$variantId])) {
+            // Doi phan loai: phan loai cu co the da bi xoa
+            if ($action !== 'change_variant' &&
+                !isset($stockByVariant[$variantId])) {
 
                 $conn->rollback();
 
@@ -150,11 +200,62 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 redirect('frontend/products/chitiet.php?id=' . $productId);
             }
 
-            $product['stock'] = $stockByVariant[$variantId];
+            $product['stock'] = $stockByVariant[$variantId] ?? 0;
 
-        } else {
-
+        } elseif ($action !== 'change_variant') {
             $variantId = 0;
+        }
+
+        // =========================================
+        // 1.2B. DOI PHAN LOAI NGAY TRONG GIO
+        // =========================================
+
+        if ($action === 'change_variant') {
+
+            $newId = postInt('new_variant_id');
+
+            $item = dbRow(
+                "SELECT quantity FROM cart_items
+                 WHERE user_id = ? AND product_id = ? AND variant_id = ?",
+                [$userId, $productId, $variantId]
+            );
+
+            if (!$item || !isset(($stockByVariant ?? [])[$newId])) {
+                throw new DomainException('Phân loại không hợp lệ.');
+            }
+
+            if ($newId !== $variantId) {
+
+                // Phan loai moi co san trong gio thi gop so luong
+                $quantity = (int) $item['quantity'] + (int) dbVal(
+                    "SELECT quantity FROM cart_items
+                     WHERE user_id = ? AND product_id = ? AND variant_id = ?",
+                    [$userId, $productId, $newId]
+                );
+
+                if ($quantity > min(999, (int) $stockByVariant[$newId])) {
+                    throw new DomainException(
+                        'Phân loại này không đủ hàng cho số lượng đang chọn.'
+                    );
+                }
+
+                dbRun(
+                    "DELETE FROM cart_items
+                     WHERE user_id = ? AND product_id = ? AND variant_id IN (?, ?)",
+                    [$userId, $productId, $variantId, $newId]
+                );
+
+                dbRun(
+                    "INSERT INTO cart_items
+                        (user_id, product_id, variant_id, quantity, selected)
+                     VALUES (?, ?, ?, ?, 1)",
+                    [$userId, $productId, $newId, $quantity]
+                );
+            }
+
+            $conn->commit();
+            shopMessage('Đã đổi phân loại.');
+            redirect('frontend/shopping/giohang.php');
         }
 
         // =========================================
@@ -336,8 +437,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         $stmt->execute();
-
         $stmt->close();
+
+        // Mua ngay: chi chon mon vua bam. Them vao gio: chon luon mon do.
+        if ($buyNow) {
+            dbRun(
+                "UPDATE cart_items SET selected = 0 WHERE user_id = ?",
+                [$userId]
+            );
+        }
+
+        if ($action === 'add') {
+            dbRun(
+                "UPDATE cart_items SET selected = 1
+                 WHERE user_id = ? AND product_id = ? AND variant_id = ?",
+                [$userId, $productId, $variantId]
+            );
+        }
 
         $conn->commit();
 
@@ -399,15 +515,25 @@ $stmt = $conn->prepare(
 
         ci.quantity,
 
+        ci.selected,
+
+        p.category_id,
+
+        COALESCE(p.seller_id, 0) AS seller_id,
+
+        s.name AS shop_name,
+
         p.name,
 
         p.sku,
 
-        p.price,
+        COALESCE(v.price, p.price) AS price,
 
-        p.old_price,
+        IF(COALESCE(v.price, p.price) = p.price, p.old_price, NULL) AS old_price,
 
-        p.image,
+        p.price AS base_price,
+
+        COALESCE(v.image, p.image) AS image,
 
         IF(ci.variant_id > 0, COALESCE(v.stock, 0),
             IF(EXISTS (SELECT 1 FROM product_variants pv
@@ -430,6 +556,9 @@ $stmt = $conn->prepare(
      LEFT JOIN product_variants v
         ON v.id = ci.variant_id AND v.product_id = p.id
 
+     LEFT JOIN shops s
+        ON s.seller_id = p.seller_id
+
      WHERE ci.user_id = ?
 
      ORDER BY ci.id DESC"
@@ -445,515 +574,346 @@ $items = $stmt->get_result()
 $stmt->close();
 
 // =========================================
-// 3. TINH TONG TIEN GIO HANG
+// 3. GOM THEO CUA HANG VA TINH TIEN CAC MON DA CHON
 // =========================================
 
 $subtotal = 0;
+$selectedCount = 0;     // So mon dang chon
+$selectableCount = 0;   // So mon co the chon
+$groups = [];
 
-$totalQuantity = 0;
-
-$hasUnavailable = false;
-
-foreach ($items as &$item) {
+foreach ($items as $item) {
 
     // Kiem tra san pham con kha dung
-
     $item['available'] =
-
         $item['status'] == 1 &&
-
-        $item['category_status'] == 1 &&
-
         $item['quantity'] > 0 &&
-
         $item['quantity'] <= $item['stock'];
 
-    // Thanh tien cua tung san pham
+    // Mon het hang thi tu bo chon, khong chan viec mua cac mon khac
+    if (!$item['available'] && $item['selected']) {
 
-    $item['line_total'] =
+        dbRun(
+            "UPDATE cart_items SET selected = 0
+             WHERE user_id = ? AND product_id = ? AND variant_id = ?",
+            [$userId, $item['product_id'], $item['variant_id']]
+        );
 
-        $item['price'] * $item['quantity'];
+        $item['selected'] = 0;
+    }
 
-    // Tong so luong
+    $item['line_total'] = $item['price'] * $item['quantity'];
 
-    $totalQuantity += (int) $item['quantity'];
+    $item['variants'] = variantsOf($item['product_id']);
 
-    // Tong tien cac san pham hop le
+    // Cac phan loai khac gia nhau thi ghi gia canh ten
+    $item['many_prices'] = count(array_unique(array_map(function ($v) use ($item) {
+        return (int) ($v['price'] ?? $item['base_price']);
+    }, $item['variants']))) > 1;
+
+    $sellerId = (int) $item['seller_id'];
+
+    if (!isset($groups[$sellerId])) {
+        $groups[$sellerId] = [
+            'name' => $item['shop_name'] ?? setting('site_name', 'qlbanhang'),
+            'items' => [],
+            'selectable' => 0,
+            'selected' => 0,
+            'vouchers' => $sellerId > 0 ? dbAll(
+                "SELECT * FROM vouchers
+                 WHERE seller_id = ? AND status = 1
+                 AND used_count < usage_limit
+                 AND CURDATE() BETWEEN start_date AND end_date
+                 ORDER BY min_order LIMIT 5",
+                [$sellerId]
+            ) : []
+        ];
+    }
+
+    $groups[$sellerId]['items'][] = $item;
 
     if ($item['available']) {
+        $groups[$sellerId]['selectable']++;
+        $selectableCount++;
+    }
 
+    if ($item['selected']) {
+        $groups[$sellerId]['selected']++;
+        $selectedCount++;
         $subtotal += $item['line_total'];
-
-    } else {
-
-        $hasUnavailable = true;
     }
 }
 
-unset($item);
+// O tich chon: moi o la mot form nho, may chu luu lai lua chon
+function cartCheck($action, $on, $label, array $fields = [], $disabled = false)
+{
+    ?>
+    <form method="POST" class="cart-check">
+        <?= csrfField() ?>
+        <input type="hidden" name="action" value="<?= e($action) ?>">
+        <?php foreach ($fields as $name => $value): ?>
+            <input type="hidden" name="<?= e($name) ?>" value="<?= (int) $value ?>">
+        <?php endforeach; ?>
+        <button type="submit" name="on" value="<?= $on ? 0 : 1 ?>"
+                role="checkbox" aria-checked="<?= $on ? 'true' : 'false' ?>"
+                aria-label="<?= e($label) ?>" <?= $disabled ? 'disabled' : '' ?>>
+            <i class="fa-solid fa-check"></i>
+        </button>
+    </form>
+    <?php
+}
 
-// Lay thong bao
+$allSelected = $selectableCount > 0 && $selectedCount === $selectableCount;
 
 $message = takeShopMessage();
-
-// Goi Header
 
 require __DIR__ . '/../giao_dien_chung/header.php';
 
 ?>
 
-<!-- =========================================
-     4. CSS BO SUNG
-========================================= -->
-
-<style>
-
-    .quantity-control button:disabled {
-
-        opacity: 0.4;
-
-        cursor: not-allowed;
-    }
-
-    .cart-item-form {
-
-        display: flex;
-
-        align-items: center;
-
-        flex-wrap: wrap;
-
-        gap: 10px;
-    }
-
-    .cart-line-total strong {
-
-        transition: color 0.2s ease;
-    }
-
-</style>
-
-<!-- =========================================
-     5. GIAO DIEN GIO HANG
-========================================= -->
-
 <main class="container shopping-page">
 
-    <!-- DUONG DAN -->
-
     <div class="breadcrumb">
-
-        <a href="<?= url() ?>">
-
-            Trang chủ
-
-        </a>
-
+        <a href="<?= url() ?>">Trang chủ</a>
         / Giỏ hàng
-
     </div>
-
-    <!-- TIEN TRINH MUA HANG -->
-
-    <div class="checkout-steps">
-
-        <div class="checkout-step active">
-
-            <span>01</span>
-
-            Giỏ hàng
-
-        </div>
-
-        <div class="checkout-step">
-
-            <span>02</span>
-
-            Đặt hàng
-
-        </div>
-
-        <div class="checkout-step">
-
-            <span>03</span>
-
-            Hoàn tất
-
-        </div>
-
-    </div>
-
-    <!-- TIEU DE -->
-
-    <div class="section-heading">
-
-        <div>
-
-            <span class="eyebrow">
-
-                YOUR SHOPPING BAG
-
-            </span>
-
-            <h2>Giỏ hàng của bạn</h2>
-
-            <p>
-
-                <?= $totalQuantity ?>
-                sản phẩm theo số lượng
-
-            </p>
-
-        </div>
-
-        <a href="<?= url('index.php#products') ?>">
-
-            Tiếp tục mua sắm →
-
-        </a>
-
-    </div>
-
-    <!-- THONG BAO -->
 
     <?php if ($message): ?>
-
-        <div class="alert
-            <?= $message['error']
-                ? 'alert-error'
-                : 'alert-success' ?>">
-
+        <div class="alert <?= $message['error'] ? 'alert-error' : 'alert-success' ?>">
             <?= e($message['text']) ?>
-
         </div>
-
     <?php endif; ?>
 
-    <!-- =====================================
-         6. GIO HANG TRONG
-    ====================================== -->
-
     <?php if (!$items): ?>
+
+        <!-- GIO HANG TRONG -->
 
         <div class="shopping-empty">
 
             <div class="empty-icon">
-
                 <i class="fa-solid fa-cart-shopping"></i>
-
             </div>
 
             <h2>Giỏ hàng đang trống</h2>
 
-            <p>
+            <p>Hãy khám phá những sản phẩm dành riêng cho bạn.</p>
 
-                Hãy khám phá những sản phẩm
-                dành riêng cho bạn.
-
-            </p>
-
-            <a class="btn btn-primary"
-
-               href="<?= url('index.php#products') ?>">
-
+            <a class="btn btn-primary" href="<?= url('index.php#products') ?>">
                 Khám phá sản phẩm
-
-                <i class="fa-solid fa-arrow-right"></i>
-
             </a>
 
         </div>
 
     <?php else: ?>
 
-        <div class="cart-layout">
+        <!-- =====================================
+             4. HANG TIEU DE
+        ====================================== -->
 
-            <!-- =================================
-                 7. DANH SACH SAN PHAM
-            ================================== -->
+        <div class="cart-row cart-head">
+            <?php cartCheck('select_all', $allSelected, 'Chọn tất cả sản phẩm', [], $selectableCount < 1); ?>
+            <span>Sản phẩm</span>
+            <span>Đơn giá</span>
+            <span>Số lượng</span>
+            <span>Số tiền</span>
+            <span>Thao tác</span>
+        </div>
 
-            <div class="cart-list">
+        <!-- =====================================
+             5. MOI CUA HANG MOT KHUNG
+        ====================================== -->
 
-                <?php foreach ($items as $item): ?>
+        <?php foreach ($groups as $sellerId => $group): ?>
+
+            <section class="cart-shop">
+
+                <div class="cart-shop-name">
+
+                    <?php cartCheck(
+                        'select_shop',
+                        $group['selectable'] > 0 && $group['selected'] === $group['selectable'],
+                        'Chọn tất cả của ' . $group['name'],
+                        ['seller_id' => $sellerId],
+                        $group['selectable'] < 1
+                    ); ?>
+
+                    <i class="fa-solid fa-store"></i>
+
+                    <?php if ($sellerId > 0): ?>
+                        <a href="<?= url('frontend/products/cuahang.php?id=' . $sellerId) ?>">
+                            <?= e($group['name']) ?>
+                        </a>
+                    <?php else: ?>
+                        <strong><?= e($group['name']) ?></strong>
+                    <?php endif; ?>
+
+                </div>
+
+                <?php foreach ($group['items'] as $item): ?>
 
                     <?php
 
-                    $image = productImage(
-                        $item['image']
-                    );
+                    $image = productImage($item['image']);
 
                     $productUrl = url(
-                        'frontend/products/chitiet.php?id='
-                        . $item['product_id']
+                        'frontend/products/chitiet.php?id=' . $item['product_id']
                     );
 
-                    $maxQuantity = min(
-                        999,
-                        (int) $item['stock']
-                    );
+                    $maxQuantity = min(999, (int) $item['stock']);
 
-                    $canUpdate =
+                    $canUpdate = $item['status'] == 1 && $maxQuantity > 0;
 
-                        $item['status'] == 1 &&
-
-                        $item['category_status'] == 1 &&
-
-                        $maxQuantity > 0;
+                    $key = [
+                        'product_id' => $item['product_id'],
+                        'variant_id' => $item['variant_id']
+                    ];
 
                     ?>
 
-                    <article class="cart-item">
+                    <article class="cart-row <?= $item['available'] ? '' : 'is-off' ?>">
 
-                        <!-- HINH ANH SAN PHAM -->
+                        <?php cartCheck(
+                            'select', $item['selected'], 'Chọn ' . $item['name'],
+                            $key, !$item['available']
+                        ); ?>
 
-                        <a href="<?= e($productUrl) ?>"
+                        <!-- ANH, TEN, PHAN LOAI -->
 
-                           class="cart-image">
+                        <div class="cart-product">
 
-                            <?php if ($image): ?>
+                            <a href="<?= e($productUrl) ?>" class="cart-photo">
+                                <?php if ($image): ?>
+                                    <img src="<?= e($image) ?>" alt="<?= e($item['name']) ?>">
+                                <?php else: ?>
+                                    <span class="placeholder">Chưa có ảnh</span>
+                                <?php endif; ?>
+                            </a>
 
-                                <img
+                            <div>
 
-                                    src="<?= e($image) ?>"
-
-                                    alt="<?= e($item['name']) ?>">
-
-                            <?php else: ?>
-
-                                <span class="placeholder">
-
-                                    Chưa có ảnh
-
-                                </span>
-
-                            <?php endif; ?>
-
-                        </a>
-
-                        <!-- THONG TIN SAN PHAM -->
-
-                        <div class="cart-item-info">
-
-                            <span class="product-category">
-
-                                <?= e($item['category_name']) ?>
-
-                            </span>
-
-                            <h3>
-
-                                <a href="<?= e($productUrl) ?>">
-
+                                <a class="cart-name" href="<?= e($productUrl) ?>">
                                     <?= e($item['name']) ?>
-
                                 </a>
 
-                            </h3>
+                                <?php if ($item['variants'] && $item['status'] == 1): ?>
 
-                            <small>
+                                    <form method="POST" class="cart-variant">
 
-                                Mã: <?= e($item['sku']) ?>
+                                        <?= csrfField() ?>
 
-                                <?php if ($item['variant_name'] !== null): ?>
-                                    | Phân loại: <?= e($item['variant_name']) ?>
+                                        <input type="hidden" name="action" value="change_variant">
+
+                                        <?php foreach ($key as $name => $value): ?>
+                                            <input type="hidden" name="<?= $name ?>" value="<?= (int) $value ?>">
+                                        <?php endforeach; ?>
+
+                                        <label>
+                                            <span>Phân loại hàng</span>
+                                            <select name="new_variant_id">
+
+                                                <?php if ($item['variant_name'] === null): ?>
+                                                    <option value="" selected disabled>Chọn phân loại</option>
+                                                <?php endif; ?>
+
+                                                <?php foreach ($item['variants'] as $v): ?>
+                                                    <option value="<?= (int) $v['id'] ?>"
+                                                        <?= (int) $v['id'] === (int) $item['variant_id'] ? 'selected' : '' ?>
+                                                        <?= $v['stock'] > 0 ? '' : 'disabled' ?>>
+                                                        <?= e($v['name']) ?><?= $item['many_prices'] ? ' - ' . money($v['price'] ?? $item['base_price']) : '' ?><?= $v['stock'] > 0 ? '' : ' (hết hàng)' ?>
+                                                    </option>
+                                                <?php endforeach; ?>
+
+                                            </select>
+                                        </label>
+
+                                        <noscript><button type="submit">Đổi</button></noscript>
+
+                                    </form>
+
                                 <?php endif; ?>
 
-                            </small>
-
-                            <!-- DON GIA -->
-
-                            <div class="price-row">
-
-                                <strong>
-
-                                    <?= money($item['price']) ?>
-
-                                </strong>
+                                <?php if (!$item['available']): ?>
+                                    <p class="cart-warning">
+                                        <?= !$canUpdate
+                                            ? 'Sản phẩm đã hết hàng hoặc ngừng bán.'
+                                            : 'Chỉ còn ' . $maxQuantity . ' sản phẩm. Hãy giảm số lượng.' ?>
+                                    </p>
+                                <?php endif; ?>
 
                             </div>
 
-                            <!-- CANH BAO TON KHO -->
+                        </div>
 
-                            <?php if (!$item['available']): ?>
+                        <!-- DON GIA -->
 
-                                <p class="cart-warning">
-
-                                    Sản phẩm không còn khả dụng
-                                    hoặc số lượng vượt tồn kho.
-
-                                </p>
-
+                        <div class="cart-price">
+                            <?php if ($item['old_price'] > $item['price']): ?>
+                                <del><?= money($item['old_price']) ?></del>
                             <?php endif; ?>
+                            <span><?= money($item['price']) ?></span>
+                        </div>
 
-                            <!-- =========================
-                                 FORM CAP NHAT SO LUONG
-                            ========================== -->
+                        <!-- SO LUONG -->
 
-                            <form method="POST"
+                        <div class="cart-quantity">
 
-                                  class="cart-item-form">
+                            <?php if ($canUpdate): ?>
 
-                                <!-- CSRF -->
+                                <form method="POST" class="cart-item-form">
 
-                                <input
+                                    <?= csrfField() ?>
 
-                                    type="hidden"
-
-                                    name="csrf_token"
-
-                                    value="<?= e(csrfToken()) ?>">
-
-                                <!-- ID SAN PHAM -->
-
-                                <input
-
-                                    type="hidden"
-
-                                    name="product_id"
-
-                                    value="<?= (int) $item['product_id'] ?>">
-
-                                <input
-                                    type="hidden"
-                                    name="variant_id"
-                                    value="<?= (int) $item['variant_id'] ?>">
-
-                                <?php if ($canUpdate): ?>
+                                    <?php foreach ($key as $name => $value): ?>
+                                        <input type="hidden" name="<?= $name ?>" value="<?= (int) $value ?>">
+                                    <?php endforeach; ?>
 
                                     <div class="quantity-control">
 
-                                        <!-- NUT GIAM SO LUONG -->
+                                        <button type="submit" name="action" value="decrease"
+                                                formnovalidate aria-label="Giảm số lượng"
+                                                <?= (int) $item['quantity'] <= 1 ? 'disabled' : '' ?>>−</button>
 
-                                        <button
+                                        <input type="number" name="quantity" min="1"
+                                               max="<?= $maxQuantity ?>"
+                                               value="<?= min($maxQuantity, (int) $item['quantity']) ?>"
+                                               aria-label="Số lượng">
 
-                                            type="submit"
-
-                                            name="action"
-
-                                            value="decrease"
-
-                                            formnovalidate
-
-                                            aria-label="Giảm số lượng"
-
-                                            <?= (int) $item['quantity'] <= 1
-                                                ? 'disabled'
-                                                : '' ?>>
-
-                                            −
-
-                                        </button>
-
-                                        <!-- SO LUONG SAN PHAM -->
-
-                                        <input
-
-                                            type="number"
-
-                                            name="quantity"
-
-                                            min="1"
-
-                                            max="<?= $maxQuantity ?>"
-
-                                            value="<?= min(
-                                                $maxQuantity,
-                                                (int) $item['quantity']
-                                            ) ?>"
-
-                                            aria-label="Số lượng">
-
-                                        <!-- NUT TANG SO LUONG -->
-
-                                        <button
-
-                                            type="submit"
-
-                                            name="action"
-
-                                            value="increase"
-
-                                            formnovalidate
-
-                                            aria-label="Tăng số lượng"
-
-                                            <?= (int) $item['quantity'] >= $maxQuantity
-                                                ? 'disabled'
-                                                : '' ?>>
-
-                                            +
-
-                                        </button>
+                                        <button type="submit" name="action" value="increase"
+                                                formnovalidate aria-label="Tăng số lượng"
+                                                <?= (int) $item['quantity'] >= $maxQuantity ? 'disabled' : '' ?>>+</button>
 
                                     </div>
 
-                                    <!-- NUT CAP NHAT DU PHONG -->
+                                    <button type="submit" name="action" value="update"
+                                            class="cart-update"
+                                            <?= $item['available'] ? 'data-auto' : '' ?>>Cập nhật</button>
 
-                                    <button
+                                </form>
 
-                                        type="submit"
-
-                                        name="action"
-
-                                        value="update"
-
-                                        class="cart-update">
-
-                                        Cập nhật
-
-                                    </button>
-
-                                <?php endif; ?>
-
-                                <!-- NUT XOA SAN PHAM -->
-
-                                <button
-
-                                    type="submit"
-
-                                    name="action"
-
-                                    value="remove"
-
-                                    formnovalidate
-
-                                    class="cart-remove"
-
-                                    onclick="return confirm(
-                                        'Xóa sản phẩm khỏi giỏ hàng?'
-                                    )">
-
-                                    <i class="fa-regular fa-trash-can"></i>
-
-                                    Xóa
-
-                                </button>
-
-                            </form>
+                            <?php endif; ?>
 
                         </div>
 
-                        <!-- THANH TIEN -->
+                        <!-- SO TIEN -->
 
-                        <div class="cart-line-total">
+                        <strong class="cart-total"><?= money($item['line_total']) ?></strong>
 
-                            <small>Thành tiền</small>
+                        <!-- THAO TAC -->
 
-                            <strong>
+                        <div class="cart-actions">
 
-                                <?= money($item['line_total']) ?>
+                            <form method="POST"
+                                  onsubmit="return confirm('Xóa sản phẩm khỏi giỏ hàng?')">
+                                <?= csrfField() ?>
+                                <?php foreach ($key as $name => $value): ?>
+                                    <input type="hidden" name="<?= $name ?>" value="<?= (int) $value ?>">
+                                <?php endforeach; ?>
+                                <button type="submit" name="action" value="remove">Xóa</button>
+                            </form>
 
-                            </strong>
-
-                            <?php if (!$item['available']): ?>
-
-                                <small>
-
-                                    Chưa tính vào tổng
-
-                                </small>
-
-                            <?php endif; ?>
+                            <a href="<?= url('index.php?category=' . (int) $item['category_id']) ?>">
+                                Tìm sản phẩm tương tự
+                            </a>
 
                         </div>
 
@@ -961,143 +921,65 @@ require __DIR__ . '/../giao_dien_chung/header.php';
 
                 <?php endforeach; ?>
 
-            </div>
+                <!-- VOUCHER CUA CUA HANG -->
 
-            <!-- =================================
-                 8. TOM TAT GIO HANG
-            ================================== -->
+                <?php if ($group['vouchers']): ?>
 
-            <aside class="order-summary">
+                    <details class="cart-vouchers">
 
-                <span class="eyebrow">
+                        <summary>
+                            <i class="fa-solid fa-ticket"></i>
+                            <span>Xem tất cả voucher của shop</span>
+                        </summary>
 
-                    ORDER SUMMARY
+                        <ul>
+                            <?php foreach ($group['vouchers'] as $v): ?>
+                                <li>
+                                    <code><?= e($v['code']) ?></code>
+                                    <strong><?= e(voucherText($v)) ?></strong>
+                                    <span><?= e(voucherRule($v)) ?></span>
+                                    <small>HSD: <?= date('d/m/Y', strtotime($v['end_date'])) ?></small>
+                                </li>
+                            <?php endforeach; ?>
+                        </ul>
 
-                </span>
+                        <p>Chọn voucher ở bước đặt hàng.</p>
 
-                <h2>Tóm tắt giỏ hàng</h2>
-
-                <!-- TONG SO LUONG -->
-
-                <div class="summary-row">
-
-                    <span>Số lượng</span>
-
-                    <strong>
-
-                        <?= $totalQuantity ?>
-
-                    </strong>
-
-                </div>
-
-                <!-- TAM TINH -->
-
-                <div class="summary-row">
-
-                    <span>Tạm tính hợp lệ</span>
-
-                    <strong>
-
-                        <?= money($subtotal) ?>
-
-                    </strong>
-
-                </div>
-
-                <!-- PHI VAN CHUYEN -->
-
-                <div class="summary-row">
-
-                    <span>Phí vận chuyển</span>
-
-                    <small>
-
-                        Tính khi đặt hàng
-
-                    </small>
-
-                </div>
-
-                <!-- TONG TIEN -->
-
-                <div class="summary-total">
-
-                    <span>Tổng tiền hàng</span>
-
-                    <strong>
-
-                        <?= money($subtotal) ?>
-
-                    </strong>
-
-                </div>
-
-                <!-- CANH BAO SAN PHAM -->
-
-                <?php if ($hasUnavailable): ?>
-
-                    <div class="alert alert-error">
-
-                        Vui lòng cập nhật hoặc xóa
-                        sản phẩm không còn khả dụng.
-
-                    </div>
+                    </details>
 
                 <?php endif; ?>
 
-                <!-- NUT DAT HANG -->
+            </section>
 
-                <?php if (!$hasUnavailable): ?>
+        <?php endforeach; ?>
 
-                    <a
+        <!-- =====================================
+             6. THANH MUA HANG (LUON HIEN O DUOI)
+        ====================================== -->
 
-                        class="btn btn-primary checkout-button"
+        <div class="cart-bar">
 
-                        href="<?= url('frontend/shopping/dathang.php') ?>">
+            <?php cartCheck('select_all', $allSelected, 'Chọn tất cả sản phẩm', [], $selectableCount < 1); ?>
 
-                        Tiến hành đặt hàng
+            <span class="cart-bar-all">Chọn tất cả (<?= $selectableCount ?>)</span>
 
-                        <i class="fa-solid fa-arrow-right"></i>
+            <form method="POST" class="cart-bar-remove"
+                  onsubmit="return confirm('Xóa các sản phẩm đã chọn?')">
+                <?= csrfField() ?>
+                <button type="submit" name="action" value="remove_selected"
+                        <?= $selectedCount ? '' : 'disabled' ?>>Xóa mục đã chọn</button>
+            </form>
 
-                    </a>
+            <p>
+                <span>Tổng cộng (<?= $selectedCount ?> sản phẩm):</span>
+                <strong><?= money($subtotal) ?></strong>
+            </p>
 
-                <?php else: ?>
-
-                    <button
-
-                        class="btn btn-primary checkout-button"
-
-                        disabled>
-
-                        Kiểm tra lại giỏ hàng
-
-                    </button>
-
-                <?php endif; ?>
-
-                <p class="summary-note">
-
-                    Giá và số lượng sẽ được kiểm tra lại
-                    khi xác nhận đặt hàng.
-
-                </p>
-
-                <!-- TIEP TUC MUA SAM -->
-
-                <a
-
-                    class="continue-shopping"
-
-                    href="<?= url('index.php#products') ?>">
-
-                    <i class="fa-solid fa-arrow-left"></i>
-
-                    Tiếp tục mua sắm
-
-                </a>
-
-            </aside>
+            <?php if ($selectedCount): ?>
+                <a class="btn btn-primary" href="<?= url('frontend/shopping/dathang.php') ?>">Mua hàng</a>
+            <?php else: ?>
+                <button type="button" class="btn btn-primary" disabled>Mua hàng</button>
+            <?php endif; ?>
 
         </div>
 
@@ -1105,114 +987,44 @@ require __DIR__ . '/../giao_dien_chung/header.php';
 
 </main>
 
-<!-- =========================================
-     9. TU DONG CAP NHAT KHI NHAP SO LUONG
-========================================= -->
-
 <script>
+(function () {
 
-document.querySelectorAll('.cart-item-form')
-    .forEach(function (form) {
-
-        const input = form.querySelector(
-            'input[name="quantity"]'
-        );
-
-        const update = form.querySelector(
-            'button[value="update"]'
-        );
-
-        if (
-            !input ||
-            !update ||
-            typeof form.requestSubmit !== 'function'
-        ) {
-            return;
-        }
-
-        // Ham tu dong luu so luong
-
-        function saveQuantity(event) {
-
-            // Ngan xu ly trung voi main.js
-
-            event.stopImmediatePropagation();
-
-            // Kiem tra so luong hop le
-
-            if (!input.checkValidity()) {
-
-                input.reportValidity();
-
-                return;
-            }
-
-            // Khong gui neu so luong khong thay doi
-
-            if (input.value === input.defaultValue) {
-
-                return;
-            }
-
-            // Tranh gui nhieu lan
-
-            if (form.dataset.submitting === '1') {
-
-                return;
-            }
-
-            form.dataset.submitting = '1';
-
-            // Gui yeu cau cap nhat toi PHP
-
-            form.requestSubmit(update);
-        }
-
-        // Tu dong luu khi nhap xong so luong
-
-        form.addEventListener(
-            'change',
-            function (event) {
-
-                if (event.target === input) {
-
-                    saveQuantity(event);
-                }
-
-            },
-            true
-        );
-
-        // Tu dong luu khi nhan Enter
-
-        form.addEventListener(
-            'keydown',
-            function (event) {
-
-                if (
-                    event.target === input &&
-                    event.key === 'Enter'
-                ) {
-
-                    event.preventDefault();
-
-                    saveQuantity(event);
-                }
-
-            },
-            true
-        );
-
-        // An nut cap nhat thu cong
-
-        update.hidden = true;
-
-        update.style.display = 'none';
-
+    // So luong tu luu (main.js), nen an nut Cap nhat
+    document.querySelectorAll('.cart-update[data-auto]').forEach(function (button) {
+        button.hidden = true;
     });
 
-</script>
+    // Doi phan loai la luu ngay
+    document.querySelectorAll('.cart-variant select').forEach(function (select) {
+        select.addEventListener('change', function () {
+            select.form.requestSubmit();
+        });
+    });
 
-<!-- GOI FOOTER -->
+    // Trang tai lai sau moi thao tac: tro ve dung cho dang xem
+    const place = 'gio-hang-vi-tri';
+
+    try {
+
+        const top = sessionStorage.getItem(place);
+
+        if (top !== null) {
+            sessionStorage.removeItem(place);
+            window.scrollTo({ top: Number(top), behavior: 'instant' });
+        }
+
+        document.addEventListener('submit', function (event) {
+            if (!event.defaultPrevented && event.target.closest('.shopping-page')) {
+                sessionStorage.setItem(place, window.scrollY);
+            }
+        });
+
+    } catch (error) {
+        // Trinh duyet chan luu tam thi bo qua
+    }
+
+})();
+</script>
 
 <?php require __DIR__ . '/../giao_dien_chung/footer.php'; ?>

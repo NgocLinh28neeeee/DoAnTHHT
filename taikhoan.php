@@ -45,15 +45,19 @@ handlePost(function ($action) use ($admin, $adminId, $roleLabels) {
 
         $name = postText('fullname');
         $email = postText('email');
-        $phone = postText('phone');
+        $phoneText = postText('phone');
+        $phone = vnPhone($phoneText);
         $address = postText('address');
+
+        if ($phoneText !== '' && $phone === '') {
+            throw new DomainException(PHONE_ERROR);
+        }
 
         if (mb_strlen($name) < 2 || mb_strlen($name) > 150 ||
             !filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($email) > 150 ||
-            ($phone !== '' && !preg_match('/^\+?[0-9]{9,15}$/', $phone)) ||
             mb_strlen($address) > 255) {
 
-            throw new DomainException('Họ tên, email, điện thoại hoặc địa chỉ không hợp lệ.');
+            throw new DomainException('Họ tên, email hoặc địa chỉ không hợp lệ.');
         }
 
         if (dbVal("SELECT id FROM users WHERE email = ? AND id <> ?", [$email, $id])) {
@@ -285,8 +289,13 @@ $resets = dbAll(
 
 $creating = getStr('new') === '1';
 
+// Dem so tai khoan cua tung vai tro
+$roleCounts = array_column(dbAll(
+    "SELECT role, COUNT(*) AS total FROM users WHERE deleted_at IS NULL GROUP BY role"
+), 'total', 'role');
+
 pageStart('Người dùng', 'Tạo, chỉnh sửa, khóa, xóa và phân quyền tài khoản.',
-    '<a class="btn btn-primary" href="?new=1">Tạo tài khoản</a>');
+    '<a class="btn btn-primary" href="?new=1"><i class="fa-solid fa-plus"></i> Tạo tài khoản</a>');
 ?>
 
 <?php foreach ($resets as $r): ?>
@@ -375,35 +384,55 @@ pageStart('Người dùng', 'Tạo, chỉnh sửa, khóa, xóa và phân quyền
 
 <section class="manage-panel">
 
-    <form method="GET" class="order-filter">
-        <input type="search" name="q" value="<?= e(getStr('q')) ?>" placeholder="Tìm họ tên hoặc email" aria-label="Tìm tài khoản">
-        <select name="role" aria-label="Vai trò">
-            <option value="">Tất cả vai trò</option>
-            <?php foreach ($roleLabels as $k => $label): ?>
-                <option value="<?= $k ?>" <?= $role === $k ? 'selected' : '' ?>><?= $label ?></option>
+    <div class="table-tools">
+
+        <nav class="table-tabs" aria-label="Lọc theo vai trò">
+            <?php foreach (['' => 'Tất cả'] + $roleLabels as $k => $label): ?>
+                <a href="?<?= e(http_build_query(array_filter([
+                    'role' => $k, 'q' => getStr('q')
+                ]))) ?>" class="<?= $role === $k ? 'is-on' : '' ?>">
+                    <?= $label ?> <b><?= $k === ''
+                        ? array_sum($roleCounts) : (int) ($roleCounts[$k] ?? 0) ?></b></a>
             <?php endforeach; ?>
-        </select>
-        <button class="btn btn-primary">Tìm kiếm</button>
-    </form>
+        </nav>
+
+        <form method="GET" class="table-find">
+            <?php if ($role !== ''): ?>
+                <input type="hidden" name="role" value="<?= $role ?>">
+            <?php endif; ?>
+            <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+            <input type="search" name="q" value="<?= e(getStr('q')) ?>"
+                   placeholder="Tìm họ tên hoặc email" aria-label="Tìm tài khoản">
+        </form>
+
+    </div>
 
     <div class="table-wrap">
-        <table class="manage-table">
-            <thead><tr><th>Họ tên</th><th>Email</th><th>Vai trò</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>
+        <table class="manage-table dash-table">
+            <thead><tr><th>Tài khoản</th><th>Vai trò</th><th>Ngày tham gia</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>
             <tbody>
             <?php foreach ($users as $u): ?>
                 <tr>
-                    <td><strong><?= e($u['fullname']) ?></strong></td>
-                    <td><?= e($u['email']) ?></td>
-                    <td><?= e($roleLabels[$u['role']] ?? $u['role']) ?></td>
+                    <td><div class="dash-person">
+                        <span class="avatar" aria-hidden="true"><?= e(mb_strtoupper(mb_substr($u['fullname'], 0, 1))) ?></span>
+                        <span><strong><?= e($u['fullname']) ?></strong>
+                            <small><?= e($u['email']) ?></small></span>
+                    </div></td>
+                    <td><span class="role-tag role-<?= e($u['role']) ?>"><?= e($roleLabels[$u['role']] ?? $u['role']) ?></span></td>
+                    <td><?= e(date('d/m/Y', strtotime($u['created_at']))) ?></td>
                     <td><?= tag($u['status'] ? 'Hoạt động' : 'Đã khóa', $u['status']) ?></td>
                     <td><form method="POST" class="table-actions">
                         <?= csrfField() ?>
                         <input type="hidden" name="user_id" value="<?= (int) $u['id'] ?>">
-                        <a class="action-edit" href="?id=<?= (int) $u['id'] ?>">Chi tiết</a>
+                        <a class="action-icon is-edit" href="?id=<?= (int) $u['id'] ?>"
+                           title="Xem và sửa" aria-label="Xem và sửa"><i class="fa-solid fa-pen"></i></a>
                         <?php if ((int) $u['id'] !== $adminId): ?>
-                            <button class="action-hide" name="action" value="<?= $u['status'] ? 'lock' : 'unlock' ?>"
-                                    onclick="return confirm('Thay đổi trạng thái tài khoản này?')">
-                                <?= $u['status'] ? 'Khóa' : 'Mở khóa' ?></button>
+                            <button class="action-icon <?= $u['status'] ? 'is-delete' : 'is-view' ?>"
+                                    name="action" value="<?= $u['status'] ? 'lock' : 'unlock' ?>"
+                                    title="<?= $u['status'] ? 'Khóa' : 'Mở khóa' ?>"
+                                    aria-label="<?= $u['status'] ? 'Khóa' : 'Mở khóa' ?>"
+                                    onclick="return confirm('<?= $u['status'] ? 'Khóa' : 'Mở khóa' ?> tài khoản này?')">
+                                <i class="fa-solid <?= $u['status'] ? 'fa-lock' : 'fa-lock-open' ?>"></i></button>
                         <?php endif; ?>
                     </form></td>
                 </tr>

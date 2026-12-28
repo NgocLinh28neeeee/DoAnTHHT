@@ -1,4 +1,194 @@
+// Kiem tra so dien thoai Viet Nam, giong ham vnPhone() o may chu.
+// Dung thi tra ve dang 0912345678, sai thi tra ve chuoi rong.
+window.vnPhone = function (text) {
+
+    const phone = text.replace(/[\s().-]/g, '')
+        .replace(/^(\+84|84)0?/, '0');
+
+    return /^(0(3[2-9]|5[25689]|7[06-9]|8[1-9]|9[0-9])[0-9]{7}|02[0-9]{9})$/
+        .test(phone) ? phone : '';
+};
+
 document.addEventListener('DOMContentLoaded', function () {
+
+    // ==========================================
+    // 0. KIEM TRA SO DIEN THOAI TRONG CAC FORM
+    // (form dia chi tu kiem tra rieng)
+    // ==========================================
+
+    document.querySelectorAll('input[type="tel"]:not([name="addr_phone"])')
+        .forEach(function (input) {
+
+            function check() {
+                input.setCustomValidity(
+                    input.value.trim() === '' || window.vnPhone(input.value)
+                        ? ''
+                        : 'Số điện thoại không đúng định dạng Việt Nam. Ví dụ: 0912345678.'
+                );
+            }
+
+            input.addEventListener('input', check);
+            check();
+        });
+
+
+    // ==========================================
+    // 0. MO DONG MENU TRAI VA BO LOC (DIEN THOAI)
+    // ==========================================
+
+    document.querySelectorAll('[data-toggle]')
+        .forEach(function (button) {
+
+            const panel = document.getElementById(
+                button.dataset.toggle
+            );
+
+            if (!panel) return;
+
+            function setOpen(open) {
+
+                panel.classList.toggle('is-open', open);
+
+                button.setAttribute(
+                    'aria-expanded',
+                    open ? 'true' : 'false'
+                );
+
+            }
+
+            button.addEventListener('click', function () {
+
+                setOpen(!panel.classList.contains('is-open'));
+
+            });
+
+            document.addEventListener('keydown', function (event) {
+
+                if (event.key === 'Escape') setOpen(false);
+
+            });
+
+            // Bam ra ngoai hoac chon mot muc thi dong lai
+            document.addEventListener('click', function (event) {
+
+                if (button.contains(event.target)) return;
+
+                if (
+                    !panel.contains(event.target) ||
+                    event.target.closest('a')
+                ) {
+                    setOpen(false);
+                }
+
+            });
+
+        });
+
+
+    // ==========================================
+    // 0B. BO LOC: TICH LA LOC NGAY
+    // ==========================================
+
+    const filterForm = document.getElementById('filterForm');
+
+    if (filterForm) {
+
+        filterForm.addEventListener('change', function (event) {
+
+            // O gia thi doi bam nut Ap dung
+            if (event.target.type !== 'number') {
+
+                filterForm.requestSubmit();
+
+            }
+
+        });
+
+    }
+
+    // ==========================================
+    // 0C. THONG BAO VA NGON NGU
+    // ==========================================
+
+    function saveCookie(name, value) {
+
+        document.cookie = name + '=' + encodeURIComponent(value)
+            + '; path=/; max-age=31536000; samesite=lax';
+
+    }
+
+    const topMenus = document.querySelectorAll('.top-menu');
+
+    topMenus.forEach(function (menu) {
+
+        menu.addEventListener('toggle', function () {
+
+            if (!menu.open) return;
+
+            // Chi mo mot bang mot luc
+            topMenus.forEach(function (other) {
+                if (other !== menu) other.open = false;
+            });
+
+            // Mo chuong la da xem het
+            if (menu.dataset.latest) {
+
+                saveCookie(menu.dataset.cookie, menu.dataset.latest);
+
+                const count = menu.querySelector('.notice-count');
+
+                if (count) count.remove();
+
+            }
+
+        });
+
+    });
+
+    document.addEventListener('click', function (event) {
+
+        topMenus.forEach(function (menu) {
+            if (!menu.contains(event.target)) menu.open = false;
+        });
+
+    });
+
+    document.addEventListener('keydown', function (event) {
+
+        if (event.key !== 'Escape') return;
+
+        topMenus.forEach(function (menu) {
+            menu.open = false;
+        });
+
+    });
+
+    document.querySelectorAll('[data-lang]').forEach(function (button) {
+
+        button.addEventListener('click', function () {
+
+            saveCookie('ngonngu', button.dataset.lang);
+
+            window.location.reload();
+
+        });
+
+    });
+
+    const priceSort = document.getElementById('priceSort');
+
+    if (priceSort) {
+
+        priceSort.addEventListener('change', function () {
+
+            if (priceSort.value) {
+                window.location.href = priceSort.value;
+            }
+
+        });
+
+    }
+
 
     // ==========================================
     // 1. NUT QUAY LAI DAU TRANG

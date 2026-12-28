@@ -118,7 +118,7 @@ $revenueSql = "SELECT COALESCE(SUM(oi.line_total), 0) FROM order_items oi
     AND o.payment_status = 'paid' AND NOT " . refundedSql();
 
 $select = "SELECT u.id, u.fullname, u.email, u.status AS account_status, u.created_at,
-        COALESCE(s.name, u.fullname) AS shop_name, s.description, s.phone, s.address,
+        COALESCE(s.name, u.fullname) AS shop_name, s.logo, s.description, s.phone, s.address,
         COALESCE(s.status, 'active') AS shop_status, s.violation_note,
         (SELECT COUNT(*) FROM products p WHERE p.seller_id = u.id) AS products,
         (SELECT COUNT(*) FROM order_fulfilments f WHERE f.seller_id = u.id) AS orders,
@@ -162,24 +162,39 @@ pageStart('Người bán', 'Duyệt đăng ký, theo dõi cửa hàng và xử l
 
     <?php if (!$requests): ?><p>Không có yêu cầu chờ duyệt.</p><?php endif; ?>
 
-    <?php foreach ($requests as $r): ?>
-        <article class="seller-review-card">
-            <h3><?= e($r['shop_name']) ?></h3>
-            <p><?= e($r['fullname']) ?> – <?= e($r['email']) ?></p>
-            <p><?= nl2br(e($r['shop_description'])) ?></p>
-            <form method="POST">
-                <?= csrfField() ?>
-                <input type="hidden" name="user_id" value="<?= (int) $r['user_id'] ?>">
-                <div class="form-group">
-                    <label for="note<?= (int) $r['id'] ?>">Phản hồi (bắt buộc khi từ chối)</label>
-                    <textarea name="note" id="note<?= (int) $r['id'] ?>" rows="2" maxlength="500"></textarea>
+    <div class="seller-grid">
+
+        <?php foreach ($requests as $r): ?>
+
+            <article class="seller-card">
+
+                <span class="seller-logo"><?= e(mb_strtoupper(mb_substr($r['shop_name'], 0, 1))) ?></span>
+
+                <h3><?= e($r['shop_name']) ?></h3>
+
+                <div class="seller-facts">
+                    <p><i class="fa-solid fa-user"></i> <?= e($r['fullname']) ?></p>
+                    <p><i class="fa-solid fa-envelope"></i> <?= e($r['email']) ?></p>
+                    <p><i class="fa-solid fa-calendar"></i> <?= date('d/m/Y', strtotime($r['created_at'])) ?></p>
                 </div>
-                <button class="btn btn-primary" name="action" value="approve"
-                    <?= $r['account_status'] ? '' : 'disabled' ?>>Phê duyệt</button>
-                <button class="btn btn-danger-outline" name="action" value="reject">Từ chối</button>
-            </form>
-        </article>
-    <?php endforeach; ?>
+
+                <p class="seller-about"><?= nl2br(e($r['shop_description'])) ?></p>
+
+                <form method="POST">
+                    <?= csrfField() ?>
+                    <input type="hidden" name="user_id" value="<?= (int) $r['user_id'] ?>">
+                    <input name="note" maxlength="500" placeholder="Phản hồi (bắt buộc khi từ chối)"
+                           aria-label="Phản hồi cho <?= e($r['shop_name']) ?>">
+                    <button class="btn btn-primary" name="action" value="approve"
+                        <?= $r['account_status'] ? '' : 'disabled' ?>>Phê duyệt</button>
+                    <button class="btn btn-danger-outline" name="action" value="reject">Từ chối</button>
+                </form>
+
+            </article>
+
+        <?php endforeach; ?>
+
+    </div>
 
 </section>
 
@@ -247,23 +262,44 @@ pageStart('Người bán', 'Duyệt đăng ký, theo dõi cửa hàng và xử l
         <button class="btn btn-primary">Tìm kiếm</button>
     </form>
 
-    <div class="table-wrap"><table class="manage-table">
-        <thead><tr><th>Cửa hàng</th><th>Sản phẩm</th><th>Đơn hàng</th><th>Tiền hàng đã bán</th><th>Trạng thái</th><th></th></tr></thead>
-        <tbody>
+    <div class="seller-grid">
+
         <?php foreach ($sellers as $s): ?>
-            <tr>
-                <td><strong><?= e($s['shop_name']) ?></strong><br><small><?= e($s['email']) ?></small></td>
-                <td><?= (int) $s['products'] ?></td>
-                <td><?= (int) $s['orders'] ?></td>
-                <td class="table-price"><?= money($s['revenue']) ?></td>
-                <td><?= tag($s['shop_status'] === 'active' ? 'Hoạt động' : 'Đình chỉ', $s['shop_status'] === 'active') ?>
-                    <?= $s['account_status'] ? '' : tag('Đã khóa', false) ?></td>
-                <td><a class="action-edit" href="?id=<?= (int) $s['id'] ?>">Chi tiết</a></td>
-            </tr>
+
+            <article class="seller-card">
+
+                <?= !$s['account_status'] ? tag('Đã khóa', false)
+                    : tag($s['shop_status'] === 'active' ? 'Hoạt động' : 'Đình chỉ', $s['shop_status'] === 'active') ?>
+
+                <?php if ($logo = productImage($s['logo'])): ?>
+                    <img class="seller-logo" src="<?= e($logo) ?>" alt="">
+                <?php else: ?>
+                    <span class="seller-logo"><?= e(mb_strtoupper(mb_substr($s['shop_name'], 0, 1))) ?></span>
+                <?php endif; ?>
+
+                <h3><?= e($s['shop_name']) ?></h3>
+
+                <div class="seller-facts">
+                    <p><i class="fa-solid fa-user"></i> <?= e($s['fullname']) ?></p>
+                    <p><i class="fa-solid fa-envelope"></i> <?= e($s['email']) ?></p>
+                    <p><i class="fa-solid fa-phone"></i> <?= e($s['phone'] ?: 'Chưa có số') ?></p>
+                </div>
+
+                <dl>
+                    <div><dt>Sản phẩm</dt><dd><?= (int) $s['products'] ?></dd></div>
+                    <div><dt>Đơn hàng</dt><dd><?= (int) $s['orders'] ?></dd></div>
+                    <div><dt>Đã bán</dt><dd><?= money($s['revenue']) ?></dd></div>
+                </dl>
+
+                <a class="btn btn-outline" href="?id=<?= (int) $s['id'] ?>">Xem chi tiết</a>
+
+            </article>
+
         <?php endforeach; ?>
-        <?php if (!$sellers): ?><tr><td colspan="6">Chưa có người bán.</td></tr><?php endif; ?>
-        </tbody>
-    </table></div>
+
+    </div>
+
+    <?php if (!$sellers): ?><p>Không tìm thấy người bán.</p><?php endif; ?>
 
     <?= pager($hasNext) ?>
 

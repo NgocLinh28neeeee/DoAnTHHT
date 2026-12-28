@@ -14,6 +14,11 @@ if (!in_array(
 
 $userId = (int) $user['id'];
 
+// Da la nguoi ban thi vao thang kenh nguoi ban
+if ($user['role'] === 'seller') {
+    redirect('frontend/seller/index.php');
+}
+
 $pageTitle = 'Đăng ký bán hàng';
 
 $error = '';
@@ -208,7 +213,7 @@ require __DIR__ . '/../giao_dien_chung/header.php';
 
         <span class="eyebrow">SELLER CENTER</span>
 
-        <h1>Bắt đầu kinh doanh cùng qlbanhang.</h1>
+        <h1>Bắt đầu kinh doanh cùng <?= e(setting('site_name', 'qlbanhang')) ?>.</h1>
 
         <p>
             Tạo cửa hàng, quản lý sản phẩm
@@ -271,22 +276,7 @@ require __DIR__ . '/../giao_dien_chung/header.php';
 
         <?php endif; ?>
 
-        <?php if ($user['role'] === 'seller'): ?>
-
-            <div class="alert alert-success">
-                Tài khoản của bạn đã có quyền bán hàng.
-            </div>
-
-            <a class="btn btn-primary"
-               href="<?= url('frontend/seller/index.php') ?>">
-
-                Truy cập kênh người bán
-
-                <i class="fa-solid fa-arrow-right"></i>
-
-            </a>
-
-        <?php elseif (
+        <?php if (
             !$request ||
             $request['status'] === 'rejected'
         ): ?>
@@ -367,6 +357,7 @@ require __DIR__ . '/../giao_dien_chung/header.php';
             <p>
                 Bạn có thể quay lại trang này
                 để kiểm tra kết quả xét duyệt.
+                Được duyệt thì trang này tự mở Kênh người bán.
             </p>
 
         <?php endif; ?>

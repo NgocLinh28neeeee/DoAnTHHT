@@ -66,7 +66,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 unset($_SESSION['after_login']);
 
-                if ($user['role'] === 'customer' &&
+                if (canShop($user) &&
                     strpos($next, BASE_URL) === 0 &&
                     strpos($next, '//') === false &&
                     strpos($next, '\\') === false) {

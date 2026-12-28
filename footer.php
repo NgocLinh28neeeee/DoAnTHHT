@@ -1,3 +1,5 @@
+<?php if (!isManagePage()): ?>
+
 <footer class="footer">
 
     <div class="container footer-grid">
@@ -10,7 +12,7 @@
                     <i class="fa-solid fa-bag-shopping"></i>
                 </span>
 
-                qlbanhang.
+                <span class="logo-name"><?= e(setting('site_name', 'qlbanhang')) ?>.</span>
 
             </a>
 
@@ -28,7 +30,7 @@
 
             <a href="<?= url() ?>">Trang chủ</a>
 
-            <a href="<?= url('index.php#products') ?>">
+            <a href="<?= url('index.php?all=1') ?>">
                 Tất cả sản phẩm
             </a>
 
@@ -42,11 +44,11 @@
 
             <h3>Mua sắm</h3>
 
-            <a href="<?= url('index.php?sale=1#products') ?>">
+            <a href="<?= url('index.php?sale=1') ?>">
                 Ưu đãi hôm nay
             </a>
 
-            <a href="<?= url('index.php?featured=1#products') ?>">
+            <a href="<?= url('index.php?featured=1') ?>">
                 Sản phẩm nổi bật
             </a>
 
@@ -82,7 +84,7 @@
     <div class="container footer-bottom">
 
         <span>
-            © <?= date('Y') ?> qlbanhang.
+            © <?= date('Y') ?> <?= e(setting('site_name', 'qlbanhang')) ?>.
         </span>
 
         <span>
@@ -92,6 +94,8 @@
     </div>
 
 </footer>
+
+<?php endif; ?>
 
 <!-- Nút quay lại đầu trang -->
 <button id="backTop"
@@ -103,7 +107,7 @@
 
 </button>
 
-<script src="<?= url('frontend/js/main.js') ?>" defer></script>
+<script src="<?= e(assetUrl('frontend/js/main.js')) ?>" defer></script>
 
 </body>
 </html>

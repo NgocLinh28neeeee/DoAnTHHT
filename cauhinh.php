@@ -24,6 +24,7 @@ $names = [
     'user_create' => 'Tạo tài khoản', 'user_update' => 'Sửa tài khoản',
     'user_lock' => 'Khóa tài khoản', 'user_unlock' => 'Mở khóa tài khoản',
     'user_role' => 'Đổi vai trò', 'user_delete' => 'Xóa tài khoản',
+    'user_reset_otp' => 'Đặt lại mật khẩu bằng OTP',
     'user_reset_link' => 'Cấp liên kết đặt lại mật khẩu',
     'seller_approve' => 'Duyệt người bán', 'seller_reject' => 'Từ chối người bán',
     'shop_suspend' => 'Đình chỉ cửa hàng', 'shop_restore' => 'Khôi phục cửa hàng',
@@ -32,6 +33,7 @@ $names = [
     'product_approve' => 'Duyệt sản phẩm', 'product_reject' => 'Từ chối sản phẩm',
     'request_approve' => 'Duyệt yêu cầu', 'request_reject' => 'Từ chối yêu cầu',
     'refund_confirmed' => 'Cổng thanh toán hoàn tiền', 'refund_manual' => 'Ghi nhận hoàn tiền',
+    'refund_wallet' => 'Hoàn tiền vào ví',
     'order_confirm' => 'Xác nhận đơn', 'order_ship' => 'Giao hàng',
     'order_receive' => 'Khách xác nhận nhận hàng',
     'order_complete' => 'Hoàn thành đơn', 'order_cancel' => 'Hủy đơn',
@@ -116,6 +118,9 @@ handlePost(function ($action) use ($texts, $numbers, $switches) {
         $values[$key] = mb_substr(postText($key), 0, $max);
     }
 
+    $values['site_province'] = in_array(postText('site_province'), provinces(), true)
+        ? postText('site_province') : '';
+
     foreach ($numbers as $key => $label) {
 
         $number = filter_var(postText($key), FILTER_VALIDATE_INT);
@@ -162,10 +167,12 @@ handlePost(function ($action) use ($texts, $numbers, $switches) {
 
 }, 'frontend/admin/cauhinh.php');
 
-pageStart('Cấu hình hệ thống');
+pageStart('Cấu hình hệ thống', 'Thông tin và quy định dùng chung cho cả website.',
+    '<button class="btn btn-primary" form="settingsForm" name="action" value="save">'
+        . '<i class="fa-solid fa-floppy-disk"></i> Lưu cấu hình</button>');
 ?>
 
-<form method="POST">
+<form method="POST" id="settingsForm">
 
     <?= csrfField() ?>
 
@@ -174,8 +181,14 @@ pageStart('Cấu hình hệ thống');
         <div class="manage-form-grid">
             <?php foreach ($texts as $key => [$label, $max]): ?>
                 <div class="form-group"><label for="<?= $key ?>"><?= $label ?></label>
-                    <input name="<?= $key ?>" id="<?= $key ?>" maxlength="<?= $max ?>" value="<?= e(setting($key)) ?>"></div>
+                    <input name="<?= $key ?>" id="<?= $key ?>" maxlength="<?= $max ?>" value="<?= e(setting($key)) ?>">
+                    <small><?= $key === 'site_name'
+                        ? 'Hiện trên logo, chân trang, tab trình duyệt và tên ví.'
+                        : 'Hiện ở chân trang.' ?></small></div>
             <?php endforeach; ?>
+            <div class="form-group"><label for="site_province">Nơi bán của sản phẩm hệ thống</label>
+                <?= provinceSelect('site_province', setting('site_province')) ?>
+                <small>Dùng cho bộ lọc “Nơi bán”.</small></div>
         </div>
     </section>
 

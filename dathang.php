@@ -1,6 +1,7 @@
 <?php
 
 require_once __DIR__ . '/../../backend/xu_ly_chung/functions.php';
+require_once __DIR__ . '/../giao_dien_chung/diachi.php';
 
 $user = requireRole('customer');
 
@@ -17,23 +18,39 @@ $address = $user['address'] ?? '';
 $note = '';
 $code = '';
 
-// Dia chi da luu va phuong thuc duoc Admin bat
-$addresses = dbAll(
-    "SELECT * FROM addresses WHERE user_id = ?
-     ORDER BY is_default DESC, id DESC",
-    [$userId]
-);
+$addresses = savedAddresses($userId);
+$notice = '';
+$action = '';
+
+// Noi dung form dia chi khi luu bi loi, de khach khong phai nhap lai
+$addressDraft = null;
+$addressError = '';
 
 if ($addresses) {
     $name = $addresses[0]['receiver_name'];
     $phone = $addresses[0]['phone'];
     $address = $addresses[0]['address'];
+
+} elseif ($last = dbRow(
+    "SELECT receiver_name, receiver_phone, receiver_address
+     FROM orders WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+    [$userId]
+)) {
+
+    // Chua luu dia chi nao nhung da tung mua: lay tu don gan nhat
+    $name = $last['receiver_name'];
+    $phone = $last['receiver_phone'];
+    $address = $last['receiver_address'];
 }
 
 $payMethods = array_keys(array_filter([
     'cod' => setting('pay_cod', '1') === '1',
     'online' => setting('pay_online', '1') === '1'
 ]));
+
+// Vi luon co san; du so du hay khong thi kiem tra luc dat hang
+$payMethods[] = 'wallet';
+$balance = walletBalance($userId);
 
 $paymentMethod = $payMethods[0] ?? 'cod';
 
@@ -71,6 +88,35 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     // ==============================
+    // 1B. LUU DIA CHI NHAN HANG
+    // ==============================
+
+    if ($action === 'save_address') {
+
+        try {
+
+            $conn->begin_transaction();
+
+            $savedRow = saveAddress($userId, postedAddress());
+
+            $conn->commit();
+
+            // Giao den dia chi vua luu
+            $name = $savedRow['receiver_name'];
+            $phone = $savedRow['phone'];
+            $address = $savedRow['address'];
+
+            $addresses = savedAddresses($userId);
+            $notice = 'Đã lưu địa chỉ.';
+
+        } catch (DomainException $ex) {
+            $conn->rollback();
+            $addressError = $ex->getMessage();
+            $addressDraft = postedAddress();
+        }
+    }
+
+    // ==============================
     // 2. XAC NHAN DAT HANG COD
     // ==============================
 
@@ -80,28 +126,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         try {
 
-            if (mb_strlen($name) < 2 ||
-                mb_strlen($name) > 150) {
-
-                throw new DomainException(
-                    'Họ tên người nhận không hợp lệ.'
-                );
-            }
-
-            if (!preg_match('/^\+?[0-9]{9,15}$/', $phone)) {
-
-                throw new DomainException(
-                    'Số điện thoại không hợp lệ.'
-                );
-            }
-
-            if (mb_strlen($address) < 5 ||
-                mb_strlen($address) > 255) {
-
-                throw new DomainException(
-                    'Vui lòng nhập địa chỉ nhận hàng hợp lệ.'
-                );
-            }
+            checkReceiver($name, $phone, $address);
 
             if (mb_strlen($note) > 500) {
 
@@ -133,7 +158,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 "SELECT id FROM users
                  WHERE id = ?
                  AND status = 1
-                 AND role = 'customer'
+                 AND role IN ('customer', 'seller')
                  FOR UPDATE"
             );
 
@@ -171,14 +196,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 );
             }
 
-            // Tao ma don hang duy nhat
-            $orderCode = 'DH'
-                . date('ymd')
-                . strtoupper(bin2hex(random_bytes(8)));
+            // Ma don ngan, vi du DH261226K7M4P: ngay dat va 5 ky tu ngau nhien.
+            // Bo cac ky tu de doc nham: 0, O, 1, I, L
+            do {
+                $orderCode = 'DH' . date('ymd');
+
+                for ($i = 0; $i < 5; $i++) {
+                    $orderCode .= '23456789ABCDEFGHJKMNPQRSTUVWXYZ'[random_int(0, 30)];
+                }
+            } while (dbVal(
+                "SELECT 1 FROM orders WHERE order_code = ? LIMIT 1", [$orderCode]
+            ));
 
             $subtotal = $quote['subtotal'];
             $shipping = $quote['shipping'];
             $discount = $quote['discount'];
+
+            // Tra bang vi cung la tra truc tuyen, khac o noi tru tien
+            $savedMethod = $paymentMethod === 'cod' ? 'cod' : 'online';
             $total = $quote['total'];
             $voucherId = $quote['voucher_id'];
             $voucherCode = $quote['voucher_code'];
@@ -211,7 +246,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $total,
                 $voucherId,
                 $voucherCode,
-                $paymentMethod,
+                $savedMethod,
                 $shipMethod
             );
 
@@ -297,10 +332,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $stmt->close();
             }
 
-            // Xoa gio hang sau khi tao don
+            // Chi xoa khoi gio cac mon vua mua, mon chua chon van con
             $stmt = $conn->prepare(
                 "DELETE FROM cart_items
-                 WHERE user_id = ?"
+                 WHERE user_id = ? AND selected = 1"
             );
 
             $stmt->bind_param('i', $userId);
@@ -315,6 +350,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     (int) $total
                 );
 
+            // Tra bang vi: tru tien ngay, khong du thi huy ca viec tao don
+            } elseif ($paymentMethod === 'wallet') {
+
+                payOrderByWallet($userId, $orderId, $orderCode, $total);
             }
 
             // Hoan tat giao dich
@@ -388,6 +427,84 @@ try {
     }
 }
 
+// ==============================
+// 4. DU LIEU CHI DE HIEN THI
+// ==============================
+
+$groups = [];
+$itemCount = 0;
+
+if ($quote) {
+
+    // Gia cu, ten phan loai va ten shop cua cac mon dang mua
+    $details = [];
+
+    foreach (dbAll(
+        "SELECT ci.product_id, ci.variant_id, p.name,
+                IF(COALESCE(v.price, p.price) = p.price, p.old_price, NULL) AS old_price,
+                v.name AS variant_name, s.name AS shop_name
+         FROM cart_items ci
+         JOIN products p ON p.id = ci.product_id
+         LEFT JOIN product_variants v
+            ON v.id = ci.variant_id AND v.product_id = p.id
+         LEFT JOIN shops s ON s.seller_id = p.seller_id
+         WHERE ci.user_id = ? AND ci.selected = 1",
+        [$userId]
+    ) as $row) {
+        $details[$row['product_id'] . '-' . $row['variant_id']] = $row;
+    }
+
+    // Gom san pham theo cua hang
+    foreach ($quote['items'] as $item) {
+
+        $row = $details[$item['product_id'] . '-' . $item['variant_id']] ?? [];
+
+        $item['title'] = $row['name'] ?? $item['name'];
+        $item['variant_name'] = $row['variant_name'] ?? null;
+        $item['old_price'] = (int) ($row['old_price'] ?? 0);
+
+        $sellerId = (int) $item['seller_id'];
+
+        $groups[$sellerId]['name'] = $row['shop_name']
+            ?? setting('site_name', 'qlbanhang');
+        $groups[$sellerId]['items'][] = $item;
+
+        $itemCount += (int) $item['quantity'];
+    }
+}
+
+// Dia chi mac dinh, de biet khi nao hien nhan "Mac dinh"
+$default = null;
+
+foreach ($addresses as $a) {
+    if ($a['is_default']) {
+        $default = $a;
+        break;
+    }
+}
+
+$isDefault = $default &&
+    $default['receiver_name'] === $name &&
+    $default['phone'] === $phone &&
+    $default['address'] === $address;
+
+// Lan dau mua, chua co dia chi: mo san bang nhap dia chi
+$needAddress = $name === '' || $phone === '' || $address === '';
+$openAddress = $addressDraft || ($needAddress && $action === '');
+
+$payLabels = [
+    'cod' => ['Thanh toán khi nhận hàng', 'Trả tiền mặt cho người giao khi nhận hàng.'],
+    'online' => ['Chuyển khoản bằng mã QR', 'Quét mã bằng điện thoại và xác nhận trên Ngân hàng Demo.'],
+    'wallet' => [walletName(), 'Trừ thẳng vào số dư ví khi đặt hàng.']
+];
+
+// Khong du so du thi khong chon duoc vi
+$walletOk = $quote && $balance >= $quote['total'] && $quote['total'] > 0;
+
+if ($paymentMethod === 'wallet' && !$walletOk) {
+    $paymentMethod = $payMethods[0];
+}
+
 require __DIR__ . '/../giao_dien_chung/header.php';
 ?>
 
@@ -399,32 +516,15 @@ require __DIR__ . '/../giao_dien_chung/header.php';
         / Đặt hàng
     </div>
 
-    <div class="checkout-steps">
-
-        <div class="checkout-step active">
-            <span>✓</span> Giỏ hàng
-        </div>
-
-        <div class="checkout-step active">
-            <span>02</span> Đặt hàng
-        </div>
-
-        <div class="checkout-step">
-            <span>03</span> Hoàn tất
-        </div>
-
-    </div>
-
-    <div class="section-heading">
-        <div>
-            <span class="eyebrow">CHECKOUT</span>
-            <h2>Thông tin đặt hàng</h2>
-        </div>
-    </div>
-
     <?php if ($error): ?>
         <div class="alert alert-error">
             <?= e($error) ?>
+        </div>
+    <?php endif; ?>
+
+    <?php if ($notice): ?>
+        <div class="alert alert-success">
+            <?= e($notice) ?>
         </div>
     <?php endif; ?>
 
@@ -445,282 +545,433 @@ require __DIR__ . '/../giao_dien_chung/header.php';
 
     <?php else: ?>
 
-        <form method="POST" class="cart-layout">
+        <form method="POST" id="checkoutForm">
 
-            <input type="hidden"
-                   name="csrf_token"
-                   value="<?= e(csrfToken()) ?>">
+            <?= csrfField() ?>
 
             <input type="hidden"
                    name="quote_signature"
                    value="<?= e($signature) ?>">
 
-            <div>
+            <!-- Nut an: nhan Enter thi chi tinh lai tien, khong dat hang -->
+            <button type="submit" name="action" value="preview" formnovalidate hidden></button>
 
-                <section class="checkout-panel">
+            <!-- ========================================
+                 1. DIA CHI NHAN HANG
+            ======================================== -->
 
-                    <h2>
-                        <i class="fa-solid fa-location-dot"></i>
-                        Thông tin nhận hàng
-                    </h2>
+            <section class="co-card co-address">
 
-                    <?php if ($addresses): ?>
+                <h2>
+                    <i class="fa-solid fa-location-dot"></i>
+                    Địa chỉ nhận hàng
+                </h2>
 
-                        <div class="form-group">
+                <input type="hidden" name="receiver_name" value="<?= e($name) ?>">
+                <input type="hidden" name="receiver_phone" value="<?= e($phone) ?>">
+                <input type="hidden" name="receiver_address" value="<?= e($address) ?>">
 
-                            <label for="savedAddress">Địa chỉ đã lưu</label>
+                <div class="co-chosen">
 
-                            <select id="savedAddress">
+                    <?php if ($needAddress): ?>
 
-                                <?php foreach ($addresses as $a): ?>
+                        <span>Bạn chưa có địa chỉ nhận hàng.</span>
 
-                                    <option data-name="<?= e($a['receiver_name']) ?>"
-                                            data-phone="<?= e($a['phone']) ?>"
-                                            data-address="<?= e($a['address']) ?>">
-                                        <?= e($a['receiver_name'] . ' – ' . $a['address']) ?>
-                                    </option>
+                    <?php else: ?>
 
-                                <?php endforeach; ?>
+                        <span class="co-receiver" translate="no">
+                            <strong id="showName"><?= e($name . ' ' . $phone) ?></strong>
+                            <span id="showAddress"><?= e($address) ?></span>
+                        </span>
 
-                            </select>
-
-                        </div>
-
-                    <?php endif; ?>
-
-                    <div class="form-group">
-                        <label>Họ và tên người nhận</label>
-                        <input name="receiver_name"
-                               value="<?= e($name) ?>"
-                               maxlength="150" required>
-                    </div>
-
-                    <div class="form-group">
-                        <label>Số điện thoại</label>
-                        <input type="tel"
-                               name="receiver_phone"
-                               value="<?= e($phone) ?>"
-                               maxlength="20" required>
-                    </div>
-
-                    <div class="form-group">
-                        <label>Địa chỉ giao hàng</label>
-                        <textarea name="receiver_address"
-                                  rows="3"
-                                  maxlength="255"
-                                  required><?= e($address) ?></textarea>
-                    </div>
-
-                    <div class="form-group">
-                        <label>Ghi chú</label>
-                        <textarea name="note"
-                                  rows="3"
-                                  maxlength="500"
-                                  placeholder="Ghi chú cho đơn hàng..."><?= e($note) ?></textarea>
-                    </div>
-
-                </section>
-
-                <section class="checkout-panel">
-
-                    <h2>
-                        <i class="fa-solid fa-truck"></i>
-                        Phương thức vận chuyển
-                    </h2>
-
-                    <?php foreach (shippingOptions() as $key => [$label, $fee]): ?>
-
-                        <label class="payment-option">
-
-                            <input type="radio"
-                                   name="shipping_method"
-                                   value="<?= e($key) ?>"
-                                   <?= $shipMethod === $key ? 'checked' : '' ?>>
-
-                            <i class="fa-solid <?= $key === 'express'
-                                ? 'fa-bolt' : 'fa-truck' ?>"></i>
-
-                            <div>
-                                <strong><?= e($label) ?></strong>
-                                <small>
-                                    <?= money(shippingFee(
-                                        $quote['subtotal'], $key
-                                    )) ?>
-                                </small>
-                            </div>
-
-                        </label>
-
-                    <?php endforeach; ?>
-
-                </section>
-
-                <section class="checkout-panel">
-
-                    <h2>
-                        <i class="fa-solid fa-wallet"></i>
-                        Phương thức thanh toán
-                    </h2>
-
-                    <?php if (in_array('cod', $payMethods, true)): ?>
-
-                    <label class="payment-option">
-
-                        <input type="radio"
-                               name="payment_method"
-                               value="cod"
-                               <?= $paymentMethod === 'cod'
-                                   ? 'checked' : '' ?>>
-
-                        <i class="fa-solid fa-money-bill-wave"></i>
-
-                        <div>
-                            <strong>Thanh toán khi nhận hàng</strong>
-                            <small>Thanh toán COD.</small>
-                        </div>
-
-                    </label>
+                        <span class="co-default" id="showDefault"
+                              <?= $isDefault ? '' : 'hidden' ?>>Mặc định</span>
 
                     <?php endif; ?>
 
-                    <?php if (in_array('online', $payMethods, true)): ?>
-
-                    <label class="payment-option">
-
-                        <input type="radio"
-                               name="payment_method"
-                               value="online"
-                               <?= $paymentMethod === 'online'
-                                   ? 'checked' : '' ?>>
-
-                        <i class="fa-solid fa-qrcode"></i>
-
-                        <div>
-                            <strong>Thanh toán QR Demo</strong>
-                            <small>
-                                Mô phỏng quy trình PayOS.
-                                Không chuyển tiền thật.
-                            </small>
-                        </div>
-
-                    </label>
-
-                    <?php endif; ?>
-
-                </section>
-
-            </div>
-
-            <aside class="order-summary">
-
-                <h2>Tóm tắt đơn hàng</h2>
-
-                <?php foreach ($quote['items'] as $item): ?>
-
-                    <div class="checkout-product">
-
-                        <?php $image = productImage($item['image']); ?>
-
-                        <?php if ($image): ?>
-                            <img src="<?= e($image) ?>"
-                                 alt="<?= e($item['name']) ?>">
-                        <?php endif; ?>
-
-                        <div>
-                            <strong><?= e($item['name']) ?></strong>
-                            <small>
-                                SL: <?= (int) $item['quantity'] ?>
-                            </small>
-                        </div>
-
-                        <span><?= money($item['line_total']) ?></span>
-
-                    </div>
-
-                <?php endforeach; ?>
-
-                <div class="voucher-input">
-
-                    <input name="voucher_code"
-                           value="<?= e($code) ?>"
-                           maxlength="50"
-                           list="savedVouchers"
-                           aria-label="Mã giảm giá"
-                           placeholder="Nhập mã giảm giá">
-
-                    <button type="submit"
-                            name="action"
-                            value="preview"
-                            formnovalidate
-                            class="btn btn-outline">
-                        Áp dụng
+                    <button type="button" class="co-change" id="addressOpen">
+                        <?= $needAddress ? 'Thêm địa chỉ' : 'Thay đổi' ?>
                     </button>
 
                 </div>
 
-                <datalist id="savedVouchers">
-                    <?php foreach (dbAll(
-                        "SELECT v.code FROM voucher_saves vs
-                         JOIN vouchers v ON v.id = vs.voucher_id
-                         WHERE vs.user_id = ? AND v.status = 1
-                         AND CURDATE() BETWEEN v.start_date AND v.end_date
-                         AND v.used_count < v.usage_limit",
-                        [$userId]
-                    ) as $v): ?>
-                        <option value="<?= e($v['code']) ?>"></option>
-                    <?php endforeach; ?>
-                </datalist>
+                <!-- BANG DIA CHI: danh sach, va form them hoac sua -->
 
-                <a class="voucher-link" href="<?= url('frontend/shopping/voucher.php') ?>">
-                    Xem voucher của tôi
-                </a>
+                <dialog class="voucher-dialog address-dialog" id="addressDialog"
+                        aria-label="Địa chỉ nhận hàng" autofocus>
 
-                <?php if ($quote['voucher_code']): ?>
+                    <!-- DANH SACH -->
 
-                    <div class="alert alert-success">
-                        Đã áp dụng <?= e($quote['voucher_code']) ?>
+                    <div class="address-view" id="addressList">
+
+                        <header>
+                            <h2>Địa chỉ của tôi</h2>
+                            <button type="button" id="addressClose" aria-label="Đóng">
+                                <i class="fa-solid fa-xmark"></i>
+                            </button>
+                        </header>
+
+                        <div class="address-items">
+
+                            <?php foreach ($addresses as $a): ?>
+
+                                <div>
+
+                                    <label>
+
+                                        <input type="radio" name="address_pick"
+                                               value="<?= (int) $a['id'] ?>"
+                                               data-name="<?= e($a['receiver_name']) ?>"
+                                               data-phone="<?= e($a['phone']) ?>"
+                                               data-address="<?= e($a['address']) ?>"
+                                               data-default="<?= (int) $a['is_default'] ?>"
+                                               <?= $a['receiver_name'] === $name && $a['phone'] === $phone
+                                                   && $a['address'] === $address ? 'checked' : '' ?>>
+
+                                        <span>
+                                            <span class="address-who" translate="no">
+                                                <strong><?= e($a['receiver_name']) ?></strong>
+                                                <span><?= e($a['phone']) ?></span>
+                                            </span>
+                                            <span translate="no"><?= e($a['address']) ?></span>
+                                            <span class="address-tags">
+                                                <?php if ($a['is_default']): ?>
+                                                    <b class="co-default">Mặc định</b>
+                                                <?php endif; ?>
+                                                <?php if ($a['kind']): ?>
+                                                    <b><?= addressKind($a['kind']) ?></b>
+                                                <?php endif; ?>
+                                            </span>
+                                        </span>
+
+                                    </label>
+
+                                    <button type="button" class="co-change"
+                                            data-edit="<?= e(json_encode(addressParts($a), JSON_UNESCAPED_UNICODE)) ?>">
+                                        Cập nhật
+                                    </button>
+
+                                </div>
+
+                            <?php endforeach; ?>
+
+                        </div>
+
+                        <footer>
+                            <button type="button" class="btn btn-primary" id="addressNew"
+                                    data-new="<?= e(json_encode([
+                                        'name' => $user['fullname'], 'phone' => $user['phone'] ?? ''
+                                    ], JSON_UNESCAPED_UNICODE)) ?>">
+                                <i class="fa-solid fa-plus"></i>
+                                Thêm địa chỉ mới
+                            </button>
+                        </footer>
+
                     </div>
 
-                <?php endif; ?>
+                    <!-- FORM THEM HOAC SUA -->
 
-                <div class="summary-row">
-                    <span>Tạm tính</span>
-                    <strong><?= money($quote['subtotal']) ?></strong>
+                    <div class="address-view" id="addressEdit" hidden>
+
+                        <header>
+                            <h2>
+                                <span data-title="new">Địa chỉ mới</span>
+                                <span data-title="edit" hidden>Chỉnh sửa địa chỉ</span>
+                            </h2>
+                        </header>
+
+                        <div class="address-body">
+                            <?php addressFields($addressDraft ?? [
+                                'receiver_name' => $user['fullname'],
+                                'phone' => $user['phone'] ?? ''
+                            ], !$addresses); ?>
+                        </div>
+
+                        <footer>
+                            <button type="button" class="address-back" id="addressBack">Trở lại</button>
+                            <button type="submit" name="action" value="save_address"
+                                    formnovalidate class="btn btn-primary" id="addressSave">Hoàn thành</button>
+                        </footer>
+
+                    </div>
+
+                </dialog>
+
+            </section>
+
+            <!-- ========================================
+                 2. SAN PHAM, GOM THEO CUA HANG
+            ======================================== -->
+
+            <section class="co-card co-products">
+
+                <div class="co-row co-head">
+                    <h2>Sản phẩm</h2>
+                    <span>Đơn giá</span>
+                    <span>Số lượng</span>
+                    <span>Thành tiền</span>
                 </div>
 
-                <div class="summary-row">
-                    <span>Phí vận chuyển</span>
-                    <strong><?= money($quote['shipping']) ?></strong>
+                <?php foreach ($groups as $group): ?>
+
+                    <h3>
+                        <i class="fa-solid fa-store"></i>
+                        <span translate="no"><?= e($group['name']) ?></span>
+                    </h3>
+
+                    <?php foreach ($group['items'] as $item): ?>
+
+                        <div class="co-row co-item">
+
+                            <div class="co-name">
+
+                                <?php if ($image = productImage($item['image'])): ?>
+                                    <img src="<?= e($image) ?>" alt="">
+                                <?php endif; ?>
+
+                                <div>
+                                    <strong><?= e($item['title']) ?></strong>
+                                    <?php if ($item['variant_name'] !== null): ?>
+                                        <small><span>Phân loại:</span>
+                                            <span><?= e($item['variant_name']) ?></span></small>
+                                    <?php endif; ?>
+                                </div>
+
+                            </div>
+
+                            <span class="co-price">
+                                <?= money($item['price']) ?>
+                                <?php if ($item['old_price'] > $item['price']): ?>
+                                    <del><?= money($item['old_price']) ?></del>
+                                <?php endif; ?>
+                            </span>
+
+                            <span class="co-quantity"><?= (int) $item['quantity'] ?></span>
+
+                            <span class="co-line"><?= money($item['line_total']) ?></span>
+
+                        </div>
+
+                    <?php endforeach; ?>
+
+                <?php endforeach; ?>
+
+                <!-- LOI NHAN VA VAN CHUYEN -->
+
+                <div class="co-delivery">
+
+                    <div class="co-note">
+                        <label for="orderNote">Lời nhắn</label>
+                        <input name="note" id="orderNote" value="<?= e($note) ?>"
+                               maxlength="500" placeholder="Lưu ý cho người bán">
+                    </div>
+
+                    <details class="co-shipping">
+
+                        <summary>
+                            <span>Phương thức vận chuyển</span>
+                            <strong>
+                                <i class="fa-solid <?= $shipMethod === 'express' ? 'fa-bolt' : 'fa-truck' ?>"></i>
+                                <?= e(shippingOptions()[$shipMethod][0]) ?>
+                            </strong>
+                            <span class="co-change">Thay đổi</span>
+                            <b><?= money($quote['shipping']) ?></b>
+                        </summary>
+
+                        <?php foreach (shippingOptions() as $key => [$label, $fee]): ?>
+
+                            <label>
+                                <input type="radio" name="shipping_method"
+                                       value="<?= e($key) ?>"
+                                       <?= $shipMethod === $key ? 'checked' : '' ?>>
+                                <span><?= e($label) ?></span>
+                                <b><?= money(shippingFee($quote['subtotal'], $key)) ?></b>
+                            </label>
+
+                        <?php endforeach; ?>
+
+                    </details>
+
                 </div>
 
-                <div class="summary-row">
-                    <span>Giảm giá</span>
-                    <strong>−<?= money($quote['discount']) ?></strong>
-                </div>
-
-                <div class="summary-total">
-                    <span>Tổng thanh toán</span>
-                    <strong><?= money($quote['total']) ?></strong>
-                </div>
-
-                <button type="submit"
-                        name="action"
-                        value="place_order"
-                        class="btn btn-primary checkout-button"
-                        <?= $signature === '' ? 'disabled' : '' ?>>
-
-                    Xác nhận đặt hàng
-
-                    <i class="fa-solid fa-arrow-right"></i>
-
-                </button>
-
-                <p class="summary-note">
-                    Vui lòng kiểm tra thông tin nhận hàng
-                    trước khi xác nhận.
+                <p class="co-subtotal">
+                    <span>Tổng số tiền (<?= $itemCount ?> sản phẩm):</span>
+                    <strong><?= money($quote['subtotal'] + $quote['shipping']) ?></strong>
                 </p>
 
-            </aside>
+            </section>
+
+            <!-- ========================================
+                 3. VOUCHER
+            ======================================== -->
+
+            <section class="co-card co-voucher">
+
+                <h2>
+                    <i class="fa-solid fa-ticket"></i>
+                    Voucher
+                </h2>
+
+                <?php if ($quote['voucher_code']): ?>
+                    <p>
+                        <code><?= e($quote['voucher_code']) ?></code>
+                        <span>−<?= money($quote['discount']) ?></span>
+                    </p>
+                <?php endif; ?>
+
+                <button type="button" class="co-change" id="voucherOpen">
+                    <?= $quote['voucher_code'] ? 'Thay đổi' : 'Chọn voucher' ?>
+                </button>
+
+        <dialog class="voucher-dialog" id="voucherDialog" autofocus aria-labelledby="voucherTitle">
+
+            <h2 id="voucherTitle">Chọn voucher</h2>
+
+            <div class="voucher-code">
+                <label for="voucherCode">Mã voucher</label>
+                <input name="voucher_code" id="voucherCode"
+                       value="<?= e($code) ?>" maxlength="50"
+                       autocomplete="off" placeholder="Nhập mã giảm giá">
+                <button type="submit" name="action" value="preview"
+                        formnovalidate class="btn btn-outline">Áp dụng</button>
+            </div>
+
+            <?php $choices = voucherChoices($userId, $quote['items']); ?>
+
+            <div class="voucher-list">
+
+                <?php if ($choices): ?>
+                    <p>Có thể chọn 1 voucher</p>
+                <?php else: ?>
+                    <p>Hiện chưa có voucher nào cho đơn hàng này.</p>
+                <?php endif; ?>
+
+                <?php foreach ($choices as $v): ?>
+
+                    <?php $usable = $v['reason'] === ''; ?>
+
+                    <label class="voucher-item <?= $usable ? '' : 'is-off' ?>">
+
+                        <span class="voucher-side">
+                            <i class="fa-solid <?= $v['seller_id'] === null ? 'fa-ticket' : 'fa-store' ?>"></i>
+                            <small><?= e($v['seller_id'] === null
+                                ? 'Toàn sàn' : ($v['shop_name'] ?? 'Cửa hàng')) ?></small>
+                        </span>
+
+                        <span class="voucher-main">
+                            <strong><?= e(voucherText($v)) ?></strong>
+                            <span><?= e(voucherRule($v)) ?></span>
+                            <small>
+                                <code><?= e($v['code']) ?></code>
+                                <span>HSD: <?= date('d/m/Y', strtotime($v['end_date'])) ?></span>
+                                <span>Còn <?= $v['usage_limit'] - $v['used_count'] ?> lượt</span>
+                                <?php if ($v['saved']): ?><b>Đã lưu</b><?php endif; ?>
+                            </small>
+                        </span>
+
+                        <input type="radio" name="voucher_pick"
+                               value="<?= e($v['code']) ?>"
+                               aria-label="<?= e($v['code']) ?>"
+                               <?= $usable ? '' : 'disabled' ?>
+                               <?= $usable && $quote['voucher_code'] === $v['code'] ? 'checked' : '' ?>>
+
+                        <span class="voucher-reason">
+                            <?= $usable
+                                ? 'Giảm ' . money($v['discount']) . ' cho đơn này'
+                                : e($v['reason']) ?>
+                        </span>
+
+                    </label>
+
+                <?php endforeach; ?>
+
+            </div>
+
+            <div class="voucher-buttons">
+
+                <?php if ($quote['voucher_code']): ?>
+                    <button type="button" class="voucher-none" id="voucherNone">Không dùng voucher</button>
+                <?php endif; ?>
+
+                <button type="button" class="btn btn-outline" id="voucherBack">Trở lại</button>
+
+                <button type="submit" name="action" value="preview"
+                        formnovalidate class="btn btn-primary" id="voucherOk">Đồng ý</button>
+
+            </div>
+
+        </dialog>
+
+            </section>
+
+            <!-- ========================================
+                 4. THANH TOAN VA TONG TIEN
+            ======================================== -->
+
+            <section class="co-card co-pay">
+
+                <div class="co-methods" role="radiogroup" aria-labelledby="payTitle">
+
+                    <h2 id="payTitle">Phương thức thanh toán</h2>
+
+                    <div>
+                        <?php foreach ($payMethods as $method): ?>
+                            <label>
+                                <input type="radio" name="payment_method"
+                                       value="<?= e($method) ?>"
+                                       <?= $method === 'wallet' && !$walletOk ? 'disabled' : '' ?>
+                                       <?= $paymentMethod === $method ? 'checked' : '' ?>>
+                                <span><?= e($payLabels[$method][0]) ?>
+                                    <?php if ($method === 'wallet'): ?>
+                                        <em><?= money($balance) ?></em>
+                                    <?php endif; ?></span>
+                                <small><?= e($payLabels[$method][1]) ?></small>
+                            </label>
+                        <?php endforeach; ?>
+                    </div>
+
+                </div>
+
+                <dl class="co-totals">
+
+                    <div>
+                        <dt>Tổng tiền hàng</dt>
+                        <dd><?= money($quote['subtotal']) ?></dd>
+                    </div>
+
+                    <div>
+                        <dt>Phí vận chuyển</dt>
+                        <dd><?= money($quote['shipping']) ?></dd>
+                    </div>
+
+                    <?php if ($quote['discount'] > 0): ?>
+                        <div>
+                            <dt>Voucher giảm giá</dt>
+                            <dd class="co-minus">−<?= money($quote['discount']) ?></dd>
+                        </div>
+                    <?php endif; ?>
+
+                    <div class="co-total">
+                        <dt>Tổng thanh toán</dt>
+                        <dd><?= money($quote['total']) ?></dd>
+                    </div>
+
+                </dl>
+
+                <div class="co-submit">
+
+                    <p>
+                        <span>Nhấn “Đặt hàng” nghĩa là bạn đồng ý với</span>
+                        <a href="<?= url('frontend/shopping/chinhsach.php') ?>">Chính sách bán hàng</a>
+                    </p>
+
+                    <button type="submit" name="action" value="place_order"
+                            class="btn btn-primary"
+                            <?= $signature === '' ? 'disabled' : '' ?>>Đặt hàng</button>
+
+                </div>
+
+            </section>
 
         </form>
 
@@ -728,21 +979,172 @@ require __DIR__ . '/../giao_dien_chung/header.php';
 
 </main>
 
+<?php if ($quote) { addressScript(); } ?>
+
 <script>
 (function () {
 
-    const saved = document.getElementById('savedAddress');
+    // ----- Dia chi nhan hang -----
 
-    if (saved) {
-        saved.addEventListener('change', function () {
+    const form = document.getElementById('checkoutForm');
 
-            const data = saved.selectedOptions[0].dataset;
-            const form = saved.form;
+    if (!form) return;
 
-            form.receiver_name.value = data.name;
-            form.receiver_phone.value = data.phone;
-            form.receiver_address.value = data.address;
+    const book = document.getElementById('addressDialog');
+    const listView = document.getElementById('addressList');
+    const editView = document.getElementById('addressEdit');
+    const saveButton = document.getElementById('addressSave');
+    const picks = book.querySelectorAll('[name="address_pick"]');
+    const newButton = document.getElementById('addressNew');
+
+    function showList() {
+        listView.hidden = false;
+        editView.hidden = true;
+    }
+
+    function showForm(data) {
+
+        const editing = Number(data.id) > 0;
+
+        book.querySelector('[data-title="new"]').hidden = editing;
+        book.querySelector('[data-title="edit"]').hidden = !editing;
+
+        listView.hidden = true;
+        editView.hidden = false;
+    }
+
+    function openNew() {
+        const data = JSON.parse(newButton.dataset.new);
+        showForm(data);
+        window.addressForm.fill(data, picks.length === 0);
+    }
+
+    // Chua co dia chi nao thi vao thang form
+    function openBook() {
+        if (picks.length) {
+            showList();
+        } else {
+            openNew();
+        }
+        book.showModal();
+    }
+
+    document.getElementById('addressOpen').addEventListener('click', openBook);
+    newButton.addEventListener('click', openNew);
+
+    document.getElementById('addressClose').addEventListener('click', function () {
+        book.close();
+    });
+
+    document.getElementById('addressBack').addEventListener('click', function () {
+        if (picks.length) {
+            showList();
+        } else {
+            book.close();
+        }
+    });
+
+    book.querySelectorAll('[data-edit]').forEach(function (button) {
+        button.addEventListener('click', function () {
+            const data = JSON.parse(button.dataset.edit);
+            showForm(data);
+            window.addressForm.fill(data, false);
         });
+    });
+
+    // Chon mot dia chi: dung ngay cho don nay
+    picks.forEach(function (radio) {
+
+        function use() {
+
+            form.receiver_name.value = radio.dataset.name;
+            form.receiver_phone.value = radio.dataset.phone;
+            form.receiver_address.value = radio.dataset.address;
+
+            document.getElementById('showName').textContent =
+                radio.dataset.name + ' ' + radio.dataset.phone;
+            document.getElementById('showAddress').textContent = radio.dataset.address;
+            document.getElementById('showDefault').hidden = radio.dataset.default !== '1';
+
+            book.close();
+        }
+
+        radio.addEventListener('change', use);
+
+        // Bam lai dia chi dang chon cung dong bang
+        radio.addEventListener('click', function () {
+            if (book.open) use();
+        });
+    });
+
+    saveButton.addEventListener('click', function (event) {
+        if (!window.addressForm.valid()) event.preventDefault();
+    });
+
+    // Enter trong form dia chi la luu dia chi, khong phai dat hang
+    editView.addEventListener('keydown', function (event) {
+        if (event.key === 'Enter' && event.target.matches('input')) {
+            event.preventDefault();
+            saveButton.click();
+        }
+    });
+
+    // Chua co dia chi ma bam Dat hang thi mo form
+    form.addEventListener('submit', function (event) {
+        if (event.submitter && event.submitter.value === 'place_order' &&
+            !form.receiver_address.value) {
+            event.preventDefault();
+            openBook();
+        }
+    });
+
+    <?php if (!empty($openAddress)): ?>
+        <?php if ($addressDraft): ?>
+            showForm({ id: <?= (int) $addressDraft['id'] ?> });
+            book.showModal();
+            window.addressForm.showMap();
+            window.addressForm.showError(<?= json_encode($addressError, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG) ?>);
+        <?php else: ?>
+            openBook();
+        <?php endif; ?>
+    <?php endif; ?>
+
+    // Bang chon voucher
+    const dialog = document.getElementById('voucherDialog');
+
+    if (dialog) {
+
+        const code = document.getElementById('voucherCode');
+        const none = document.getElementById('voucherNone');
+
+        document.getElementById('voucherOpen').addEventListener('click', function () {
+            dialog.showModal();
+        });
+
+        document.getElementById('voucherBack').addEventListener('click', function () {
+            dialog.close();
+        });
+
+        // Dong ma khong dong y: tra lai lua chon cu
+        dialog.addEventListener('close', function () {
+            code.value = code.defaultValue;
+            dialog.querySelectorAll('[name="voucher_pick"]').forEach(function (radio) {
+                radio.checked = radio.defaultChecked;
+            });
+        });
+
+        dialog.addEventListener('change', function (event) {
+            if (event.target.name === 'voucher_pick') {
+                code.value = event.target.value;
+            }
+        });
+
+        if (none) {
+            none.addEventListener('click', function () {
+                code.value = '';
+                code.form.requestSubmit(document.getElementById('voucherOk'));
+            });
+        }
     }
 
     // Doi cach giao hang thi tinh lai tong tien o may chu

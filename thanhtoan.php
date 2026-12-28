@@ -10,11 +10,7 @@ $user = requireLogin();
 
 $isAdmin = $user['role'] === 'admin' ? 1 : 0;
 
-if (!in_array(
-    $user['role'],
-    ['admin', 'customer'],
-    true
-)) {
+if (!$isAdmin && !canShop($user)) {
 
     abortPage(403, 'Bạn không có quyền truy cập.');
 }

@@ -43,7 +43,9 @@ pageStart('Lịch sử thanh toán', 'Các giao dịch trực tuyến của bạ
                         ? money($p['refund_amount']) . '<br><small>' . e($p['refunded_at']) . '</small>'
                         : 'Không' ?></td>
                     <td><a class="action-edit"
-                           href="<?= url('frontend/thanh_toan/thanhtoan.php?id=' . $p['order_id']) ?>">Xem</a></td>
+                           href="<?= url((paidByWallet($p['order_id'])
+                               ? 'frontend/shopping/donhang.php?id='
+                               : 'frontend/thanh_toan/thanhtoan.php?id=') . $p['order_id']) ?>">Xem</a></td>
                 </tr>
             <?php endforeach; ?>
             <?php if (!$payments): ?>
@@ -66,7 +68,7 @@ pageStart('Lịch sử thanh toán', 'Các giao dịch trực tuyến của bạ
 
 $user = requireLogin();
 
-if (!in_array($user['role'], ['admin', 'customer'], true)) {
+if ($user['role'] !== 'admin' && !canShop($user)) {
 
     abortPage(403, 'Bạn không có quyền truy cập.');
 }
@@ -447,12 +449,28 @@ if ($hasNext) {
     array_pop($orders);
 }
 
+// So don cua tung trang thai, dung cho cac tab cua Admin
+$statusCounts = $isAdmin ? array_column(dbAll(
+    "SELECT status, COUNT(*) AS total FROM orders GROUP BY status"
+), 'total', 'status') : [];
+
 $message = takeShopMessage();
 
 require __DIR__ . '/../giao_dien_chung/header.php';
 ?>
 
 <main class="container shopping-page">
+
+    <?php if ($isAdmin): ?>
+
+    <div class="manage-heading">
+        <div>
+            <h1><?= e($pageTitle) ?></h1>
+            <p>Toàn bộ đơn hàng trên hệ thống.</p>
+        </div>
+    </div>
+
+    <?php else: ?>
 
     <div class="breadcrumb">
 
@@ -468,17 +486,13 @@ require __DIR__ . '/../giao_dien_chung/header.php';
             <h2><?= e($pageTitle) ?></h2>
         </div>
 
-        <a href="<?= url(
-            $isAdmin
-                ? 'frontend/admin/index.php'
-                : 'index.php#products'
-        ) ?>">
-            <?= $isAdmin
-                ? 'Về quản trị'
-                : 'Tiếp tục mua sắm' ?> →
+        <a href="<?= url('index.php#products') ?>">
+            Tiếp tục mua sắm →
         </a>
 
     </div>
+
+    <?php endif; ?>
 
     <?php if ($message): ?>
 
@@ -598,8 +612,10 @@ require __DIR__ . '/../giao_dien_chung/header.php';
                         );
                     $canReview = !$isAdmin && $f['received_at'];
                     $canReturn = !$isAdmin && $f['status'] === 'completed' &&
-                        strtotime($f['updated_at']) >=
-                            time() - 86400 * (int) setting('return_days', '7');
+                        dbVal(
+                            "SELECT ? >= NOW() - INTERVAL ? DAY",
+                            [$f['updated_at'], (int) setting('return_days', '15')]
+                        );
 
                     foreach ($requests as $r) {
                         if ($r['type'] === 'return' && $r['status'] !== 'rejected' &&
@@ -679,7 +695,10 @@ require __DIR__ . '/../giao_dien_chung/header.php';
                                 <small><?= e($r['reason']) ?></small>
                             </div>
 
-                            <span><?= e(requestStatusText($r['status'])) ?></span>
+                            <span><?= e(requestStatusText($r['status'])) ?>
+                                <?php if (!$isAdmin && $r['status'] === 'refunded'): ?>
+                                    <a class="wallet-link" href="<?= url('frontend/account/taikhoan.php?trang=vi') ?>">Xem ví</a>
+                                <?php endif; ?></span>
 
                         </div>
 
@@ -691,13 +710,15 @@ require __DIR__ . '/../giao_dien_chung/header.php';
 
             <aside class="order-summary">
 
+                <?php $byWallet = paidByWallet($o['id']); ?>
+
                 <h2>Thông tin thanh toán</h2>
 
                 <div class="summary-row">
                     <span>Phương thức</span>
                     <strong>
                         <?= $o['payment_method'] === 'cod'
-                            ? 'COD' : 'Trực tuyến' ?>
+                            ? 'COD' : ($byWallet ? e(walletName()) : 'Trực tuyến') ?>
                     </strong>
                 </div>
 
@@ -728,7 +749,7 @@ require __DIR__ . '/../giao_dien_chung/header.php';
                     <strong><?= money($o['total']) ?></strong>
                 </div>
 
-                <?php if ($o['payment_method'] === 'online'): ?>
+                <?php if ($o['payment_method'] === 'online' && !$byWallet): ?>
 
                     <a class="btn btn-primary checkout-button"
                        href="<?= url(
@@ -831,16 +852,39 @@ require __DIR__ . '/../giao_dien_chung/header.php';
 
                 <?php endif; ?>
 
-                <a class="btn btn-outline checkout-button"
-                   href="<?= url(
-                       $isAdmin
-                           ? 'frontend/admin/yeucau.php?q=' . urlencode($o['order_code'])
-                           : 'frontend/shopping/yeucau.php?order=' . $o['id']
-                   ) ?>">
-                    <?= $isAdmin
-                        ? 'Xem yêu cầu của đơn này'
-                        : 'Hủy, đổi trả hoặc cần hỗ trợ' ?>
-                </a>
+                <?php $can = $isAdmin ? [] : requestTypes($o); ?>
+
+                <?php if ($isAdmin): ?>
+
+                    <a class="btn btn-outline checkout-button"
+                       href="<?= url('frontend/admin/yeucau.php?q='
+                           . urlencode($o['order_code'])) ?>">
+                        Xem yêu cầu của đơn này
+                    </a>
+
+                <?php elseif (in_array('return', $can, true)): ?>
+
+                    <!-- CHI HIEN KHI HANG DA GIAO DEN NOI -->
+
+                    <a class="btn btn-outline checkout-button"
+                       href="<?= url('frontend/shopping/yeucau.php?type=return&order='
+                           . $o['id']) ?>">
+                        Đổi trả hoặc cần hỗ trợ
+                    </a>
+
+                <?php elseif (in_array('cancel', $can, true) &&
+                    !($o['payment_method'] === 'cod' && $o['status'] === 'pending')): ?>
+
+                    <!-- CHUA GIAO, KHONG TU HUY NGAY DUOC: GUI YEU CAU HUY.
+                         Don COD cho xac nhan da co nut Huy don hang o tren. -->
+
+                    <a class="btn btn-danger-outline checkout-button"
+                       href="<?= url('frontend/shopping/yeucau.php?type=cancel&order='
+                           . $o['id']) ?>">
+                        Yêu cầu hủy đơn
+                    </a>
+
+                <?php endif; ?>
 
                 <a class="continue-shopping"
                    href="<?= url('frontend/shopping/donhang.php') ?>">
@@ -855,9 +899,39 @@ require __DIR__ . '/../giao_dien_chung/header.php';
 
     <!-- DANH SACH DON HANG -->
 
+    <?php $orderItems = orderProducts(array_column($orders, 'id')); ?>
+
     <section class="manage-panel">
 
-        <h2>Lịch sử đơn hàng</h2>
+        <h2><?= $isAdmin ? 'Danh sách đơn hàng' : 'Lịch sử đơn hàng' ?></h2>
+
+        <?php if ($isAdmin): ?>
+
+        <div class="table-tools">
+
+            <nav class="table-tabs" aria-label="Lọc theo trạng thái">
+                <?php foreach (array_merge([''], $allowedStatuses) as $s): ?>
+                    <a href="?<?= e(http_build_query(array_filter([
+                        'status' => $s, 'q' => $search
+                    ]))) ?>" class="<?= $filter === $s ? 'is-on' : '' ?>">
+                        <?= $s === '' ? 'Tất cả' : e(orderStatusText($s)) ?>
+                        <b><?= $s === '' ? array_sum($statusCounts)
+                            : (int) ($statusCounts[$s] ?? 0) ?></b></a>
+                <?php endforeach; ?>
+            </nav>
+
+            <form method="GET" class="table-find">
+                <?php if ($filter !== ''): ?>
+                    <input type="hidden" name="status" value="<?= e($filter) ?>">
+                <?php endif; ?>
+                <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                <input type="search" name="q" value="<?= e($search) ?>"
+                       placeholder="Tìm mã đơn hàng" aria-label="Tìm mã đơn hàng">
+            </form>
+
+        </div>
+
+        <?php else: ?>
 
         <form method="GET" class="order-filter">
 
@@ -889,13 +963,15 @@ require __DIR__ . '/../giao_dien_chung/header.php';
 
         </form>
 
+        <?php endif; ?>
+
         <div class="table-wrap">
 
-            <table class="manage-table">
+            <table class="manage-table<?= $isAdmin ? ' dash-table' : '' ?>">
 
                 <thead>
                     <tr>
-                        <th>Mã đơn</th>
+                        <th>Đơn hàng</th>
                         <th>Ngày đặt</th>
                         <?php if ($isAdmin): ?>
                             <th>Người nhận</th>
@@ -914,13 +990,16 @@ require __DIR__ . '/../giao_dien_chung/header.php';
                     <tr>
 
                         <td>
-                            <strong><?= e($o['order_code']) ?></strong>
+                            <?php printOrderProduct($orderItems[$o['id']] ?? [], $o['order_code']); ?>
                         </td>
 
-                        <td><?= e($o['created_at']) ?></td>
+                        <td><?= e(date('d/m/Y H:i', strtotime($o['created_at']))) ?></td>
 
                         <?php if ($isAdmin): ?>
-                            <td><?= e($o['receiver_name']) ?></td>
+                            <td><div class="dash-person">
+                                <span class="avatar" aria-hidden="true"><?= e(mb_strtoupper(mb_substr($o['receiver_name'], 0, 1))) ?></span>
+                                <?= e($o['receiver_name']) ?>
+                            </div></td>
                         <?php endif; ?>
 
                         <td class="table-price">

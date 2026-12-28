@@ -152,7 +152,7 @@ require __DIR__ . '/../giao_dien_chung/header.php';
             <h2>Tạo tài khoản</h2>
 
             <p class="auth-subtitle">
-                Đăng ký để bắt đầu mua sắm cùng qlbanhang.
+                Đăng ký để bắt đầu mua sắm cùng <?= e(setting('site_name', 'qlbanhang')) ?>.
             </p>
 
             <?php if ($errors): ?>
